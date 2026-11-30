@@ -1,0 +1,14 @@
+{
+  "name": "arweave-test",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare-proofs": "node prepare.mjs",
+    "upload": "node upload.mjs",
+    "status": "node status.mjs",
+    "fetch": "node fetch.mjs"
+  },
+  "dependencies": {
+    "@ardrive/turbo-sdk": "^2.2.0"
+  }
+}

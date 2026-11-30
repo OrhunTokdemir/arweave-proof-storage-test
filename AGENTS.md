@@ -1,0 +1,64 @@
+# AGENTS.md
+
+Context for AI coding agents. Read `README.md` for the full picture.
+
+## What this is
+
+A small Node.js (ESM, Node ≥ 24) tool that stores zk-STARK ballot proofs (from the Plonky3
+voter-stark project, `VSTK` files of ~100–130 KB) **permanently on Arweave**. It uses ArDrive
+Turbo's free tier: zstd-19 compression, chunks of at most 100,000 B, and one JSON index tx per
+proof, which is the proof's handle. There are no tests and no build step; the scripts are run
+directly with `node`.
+
+## Map
+
+- `lib/common.mjs`:
+  - `MAX_CHUNK_BYTES = 100_000`;
+  - `UPLOAD_URL` (mainnet `https://upload.ardrive.io`), `GATEWAY_URL` (env override,
+    default `https://arweave.net`);
+  - `FORMAT = 'voter-stark-chunks/v1'`, `APP_NAME`;
+  - `compress` / `decompress` (Node `zlib` zstd, level 19, checksum on), `sha256`;
+  - `split` (fewest equal chunks), `reassemble` (checks chunk, compressed and original hashes;
+    throws on any mismatch).
+- `lib/wallet.mjs`: `loadWallet()` returns the JWK from `.env` (vars `KTY N E D P Q DP DQ QI`)
+  or from `WALLET=<path>`. Errors name missing variables only, never values.
+- `prepare.mjs`: offline; `uncompressed-ballots/*.bin` → `out/<proofId>/{chunk-<i>.bin,index.json}`
+  with a round-trip self-check. It **skips proofs that have `out/<proofId>/upload.json`**, so tx
+  records are never wiped.
+- `whoami.mjs`: prints only the wallet's public address.
+- `upload.mjs`: uploads chunks, then the index; tags in README. It refuses a non-mainnet URL,
+  checks `/info` free limits, and stops when an item's `winc !== '0'` unless `--allow-paid`.
+  Resumable through `out/<proofId>/upload.json` and the `txId`s in `index.json`.
+- `status.mjs`: `GET {UPLOAD_URL}/tx/<id>/status` for every recorded tx (`CONFIRMED` →
+  `FINALIZED`).
+- `fetch.mjs <indexTx> [outDir=post-processing]`: download, verify, restore; saves
+  `index.json`, `chunk-<i>.bin`, `compressed.zst` and `<proofId>.bin`.
+
+## Rules
+
+- **Never open, print, grep or summarize `.env`** (or any wallet/key file). Only
+  `lib/wallet.mjs` loads it at runtime, and nothing may log its values. `.env.example` is fine
+  to read.
+- **Uploads are public, permanent and cannot be undone.** Ask the user before every run of
+  `upload.mjs`. Never pass `--allow-paid` unless the user explicitly asks.
+- **Mainnet only.** Do not point `UPLOAD_URL` at the ar.io testnet/sandbox: that data is not
+  permanent.
+- **Free tier:** at most 107,520 B per item (signed data item, including headers and tags);
+  10 MiB lifetime per wallet and per IP. Keep `MAX_CHUNK_BYTES` ≤ 100,000 to leave header room.
+  Do not try to get around the lifetime limit with extra wallets.
+- **Keep the index format stable.** Changing `voter-stark-chunks/v1` breaks `fetch.mjs` for
+  proofs that are already on chain; add a new format version instead and keep reading v1.
+- **Never delete `out/<proofId>/upload.json`**: it holds the tx ids and Turbo receipts.
+- Proof data and outputs are git-ignored (`uncompressed-ballots/`, `out/`, `post-processing/`,
+  `*.bin`, `*.zst`).
+- Don't commit or push unless the user asks. No AI attribution in commits.
+
+## Checking changes
+
+```bash
+node --check lib/*.mjs *.mjs
+node prepare.mjs                       # offline round-trip (use a fresh outDir to re-prepare an uploaded proof:
+                                       #   node prepare.mjs uncompressed-ballots /tmp/out-test)
+node fetch.mjs <index-tx-id>   # known-good on-chain proof
+cmp post-processing/<id>/<id>.bin uncompressed-ballots/<id>.bin
+```

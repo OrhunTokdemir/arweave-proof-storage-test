@@ -1,0 +1,37 @@
+# ---- Node.js ----
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.npm/
+.cache/
+coverage/
+dist/
+*.tsbuildinfo
+
+# ---- Secrets (wallet key lives in .env) ----
+.env
+.env.*
+*.env
+wallet*.json
+*.jwk.json
+*.json.key
+# keep the template
+!.env.example
+
+# ---- Proof data (inputs, prepared chunks, downloads) ----
+uncompressed-ballots/
+out/
+post-processing/
+restored/
+restored-*/
+*.bin
+*.zst
+
+# ---- OS / editor ----
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp

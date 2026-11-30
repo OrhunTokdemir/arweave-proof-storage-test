@@ -117,6 +117,31 @@ Details, measured prices and ArLocal findings: [`docs/payment-options.md`](docs/
 
 Every command that spends real AR needs `--yes`; without it, it only prints a quote.
 
+## Benchmark (`bench.mjs`)
+
+Compares every method over 2^3 … 2^16 proofs: bytes written (payload and signed wire bytes),
+write, availability, confirmation and read times, single-proof latency (including HTTP `Range`
+into a batch), credits/SOL/AR/USD charged vs predicted, retries, integrity and memory.
+Real proofs are used up to 2^7 (from the plonky3 `proofs/ballots`, or `BENCH_PROOF_DIR`). From
+2^8 the proofs are seeded synthetic data with the same sizes, generated in memory.
+
+```bash
+node bench.mjs predict --max-exp 16           # free: exact prices for every method and size
+node bench.mjs topup 0.3 --yes                # devnet SOL -> Turbo dev credits (measured)
+node bench.mjs run --methods dev-chunked,dev-batch,mainnet-read --max-exp 10        # dry run: plan + cost
+node bench.mjs run --methods dev-chunked,dev-batch,mainnet-read --max-exp 10 --yes  # upload + measure
+node bench.mjs run --methods arlocal --yes    # needs ArLocal on :1984 (Docker)
+node bench.mjs status bench-results/<ts>/results.json
+```
+
+- **Mainnet uploads** (`mainnet-free`) need `--mainnet --yes-permanent`.
+- **Sizes above 2^10** need `--yes-large`.
+- **`mainnet-l1`** is predict-only.
+- **Without `--yes`**, `run` only prints the plan with its predicted cost and refuses if credits
+  are short.
+- **Output:** `bench-results/<timestamp>/{results.json,results.csv,report.md,report.html}`
+  (git-ignored).
+
 ## Files
 
 | Path | Purpose |
@@ -125,5 +150,6 @@ Every command that spends real AR needs `--yes`; without it, it only prints a qu
 | `lib/wallet.mjs` | Loads the Arweave JWK and the Solana key from `.env` (or `WALLET=<jwk.json>`), never logs key material |
 | `lib/batch.mjs` | `voter-stark-batch/v1`: many proofs in one zstd blob, each with its SHA-256 checked on unpack |
 | `prepare.mjs`, `whoami.mjs`, `upload.mjs`, `status.mjs`, `fetch.mjs` | The steps above |
+| `bench.mjs`, `lib/bench/*` | Benchmark CLI: datasets, pricing model, method adapters, metrics, reports |
 | `.env.example` | Layout of the wallet variables |
 | `uncompressed-ballots/`, `out/`, `post-processing/` | Proof data (git-ignored) |

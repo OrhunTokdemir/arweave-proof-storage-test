@@ -42,6 +42,13 @@ directly with `node`.
 - `turbo-ar.mjs`: AR → Turbo credits (`quote`, `topup --yes`).
 - `arlocal-test.mjs`: integration test against a local ArLocal (`ARLOCAL_URL`, local hosts only,
   throwaway in-memory key). npm install of `arlocal` is blocked (git dependency); run it with Docker.
+- `bench.mjs` + `lib/bench/`:
+  - `datasets.mjs`: real ≤ 2^7, seeded synthetic from 2^8;
+  - `pricing.mjs`: linear Turbo model from two quotes, signed-item overhead, L1 `/price`;
+  - `methods.mjs`: `predict`, `write`, `read`, `availability`, `confirmed`, `mainnetRead`;
+  - `metrics.mjs`, `report.mjs`.
+
+  It uses batch format `voter-stark-batch/v2` (per-proof zstd + offsets header, for `Range` reads).
 - `docs/payment-options.md`: prices, the comparison, and the ArLocal report.
 
 ## Rules
@@ -56,6 +63,8 @@ directly with `node`.
   `upload.mjs`. Never pass `--allow-paid` unless the user explicitly asks.
 - **Never pass `--yes` to `ar-l1.mjs upload` or `turbo-ar.mjs topup`**, and never run
   `sol-devnet.mjs topup --yes`, without the user's explicit go-ahead in this conversation.
+- Never run `bench.mjs topup --yes` or `bench.mjs run … --yes` without the user's go-ahead; never add
+  `--mainnet --yes-permanent` or `--yes-large` unless the user asks. `predict` and dry runs are free.
 - Do not enable npm git dependencies to install `arlocal`; the block is intentional.
 - **Mainnet only** for `upload.mjs` (the dev service is only for `sol-devnet.mjs`). Do not point `UPLOAD_URL` at the ar.io testnet/sandbox: that data is not
   permanent.

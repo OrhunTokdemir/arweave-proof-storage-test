@@ -28,6 +28,12 @@ chmod 600 .env           # the key must not be readable by other users
 ```
 
 `.env` is git-ignored. Anyone who has the key can upload as your wallet.
+**AI agents and tools must never open or read `.env`** (see `AGENTS.md`); its layout is in
+`.env.example`.
+
+Solana RPC (for `sol-devnet.mjs`): leave `SOLANA_RPC_URL` empty to use the public
+`https://api.devnet.solana.com` (rate-limited). For a more reliable endpoint, use a free devnet URL
+from Helius, Alchemy or QuickNode. Those URLs contain an API key, so they go only in `.env`.
 
 ## Usage
 

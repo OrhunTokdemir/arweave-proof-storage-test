@@ -46,9 +46,12 @@ directly with `node`.
 
 ## Rules
 
-- **Never open, print, grep or summarize `.env`** (or any wallet/key file). Only
-  `lib/wallet.mjs` loads it at runtime, and nothing may log its values. `.env.example` is fine
-  to read.
+- **NEVER, under any circumstances, look inside `.env`.** Do not open, read, cat, head, grep,
+  source, diff, copy, print or summarize it, or any `.env.*`, wallet or key file. That includes
+  indirect access (`printenv` after loading it, logging `process.env`) and debugging a missing
+  variable. Learn its layout only from `.env.example`. Only `lib/wallet.mjs` loads it at runtime,
+  and scripts may print public addresses only, never values. If a key seems wrong, ask the user
+  to check it.
 - **Uploads are public, permanent and cannot be undone.** Ask the user before every run of
   `upload.mjs`. Never pass `--allow-paid` unless the user explicitly asks.
 - **Never pass `--yes` to `ar-l1.mjs upload` or `turbo-ar.mjs topup`**, and never run

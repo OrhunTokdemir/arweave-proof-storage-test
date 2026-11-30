@@ -33,6 +33,16 @@ directly with `node`.
   `FINALIZED`).
 - `fetch.mjs <indexTx> [outDir=post-processing]`: download, verify, restore; saves
   `index.json`, `chunk-<i>.bin`, `compressed.zst` and `<proofId>.bin`.
+- `lib/batch.mjs`: `packBatch` / `unpackBatch` (`voter-stark-batch/v1`, per-file SHA-256).
+- `sol-devnet.mjs`: Turbo dev service (`developmentTurboConfiguration`), token `solana`, key
+  `SOLANA_PRIVATE_KEY` (base58, Phantom export). It refuses mainnet RPC/upload URLs. Output goes
+  to `out-dev/` and `post-processing-dev/`.
+- `ar-l1.mjs`: native L1 txs on arweave.net paid in AR (`quote`, `upload --yes`). Output goes to
+  `out-l1/`.
+- `turbo-ar.mjs`: AR → Turbo credits (`quote`, `topup --yes`).
+- `arlocal-test.mjs`: integration test against a local ArLocal (`ARLOCAL_URL`, local hosts only,
+  throwaway in-memory key). npm install of `arlocal` is blocked (git dependency); run it with Docker.
+- `docs/payment-options.md`: prices, the comparison, and the ArLocal report.
 
 ## Rules
 
@@ -41,7 +51,10 @@ directly with `node`.
   to read.
 - **Uploads are public, permanent and cannot be undone.** Ask the user before every run of
   `upload.mjs`. Never pass `--allow-paid` unless the user explicitly asks.
-- **Mainnet only.** Do not point `UPLOAD_URL` at the ar.io testnet/sandbox: that data is not
+- **Never pass `--yes` to `ar-l1.mjs upload` or `turbo-ar.mjs topup`**, and never run
+  `sol-devnet.mjs topup --yes`, without the user's explicit go-ahead in this conversation.
+- Do not enable npm git dependencies to install `arlocal`; the block is intentional.
+- **Mainnet only** for `upload.mjs` (the dev service is only for `sol-devnet.mjs`). Do not point `UPLOAD_URL` at the ar.io testnet/sandbox: that data is not
   permanent.
 - **Free tier:** at most 107,520 B per item (signed data item, including headers and tags);
   10 MiB lifetime per wallet and per IP. Keep `MAX_CHUNK_BYTES` ≤ 100,000 to leave header room.

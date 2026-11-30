@@ -9,6 +9,9 @@
     "fetch": "node fetch.mjs"
   },
   "dependencies": {
-    "@ardrive/turbo-sdk": "^2.2.0"
+    "@ardrive/turbo-sdk": "^2.2.0",
+    "@solana/web3.js": "^1.99.0",
+    "arweave": "^1.15.7",
+    "bs58": "^5.0.0"
   }
 }

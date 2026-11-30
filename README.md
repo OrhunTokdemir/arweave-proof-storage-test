@@ -98,12 +98,26 @@ The gain is only about 5%, because proofs are mostly hashes and random field ele
 - **Public and permanent:** uploaded data can never be deleted. Only mainnet
   (`upload.ardrive.io`) is used. The ar.io testnet is not permanent and is never used.
 
+## Other payment and test options
+
+Details, measured prices and ArLocal findings: [`docs/payment-options.md`](docs/payment-options.md).
+
+| Script | What it does |
+|---|---|
+| `sol-devnet.mjs whoami \| topup <SOL> [--yes] \| upload [dir] \| status <tx> \| fetch <tx> [dir]` | Turbo **dev** service paid with Solana devnet SOL. Key: `SOLANA_PRIVATE_KEY` in `.env` (from Phantom). Data is not permanent. |
+| `ar-l1.mjs quote [dir] \| upload [dir] --yes` | Native Arweave L1 transactions paid in AR (mainnet, permanent, about 0.0033 AR per proof). |
+| `turbo-ar.mjs quote <AR> \| topup <AR> --yes` | Buy Turbo credits with AR; then `upload.mjs --allow-paid`. |
+| `arlocal-test.mjs` | Offline test against a local ArLocal node (`sudo docker run --rm -p 1984:1984 textury/arlocal`). |
+
+Every command that spends real AR needs `--yes`; without it, it only prints a quote.
+
 ## Files
 
 | Path | Purpose |
 |---|---|
 | `lib/common.mjs` | Constants (chunk limit, mainnet URL, gateway), zstd, SHA-256, `split`, `reassemble` (verifies every hash) |
-| `lib/wallet.mjs` | Loads the JWK from `.env` (or `WALLET=<jwk.json>`), never logs key material |
+| `lib/wallet.mjs` | Loads the Arweave JWK and the Solana key from `.env` (or `WALLET=<jwk.json>`), never logs key material |
+| `lib/batch.mjs` | `voter-stark-batch/v1`: many proofs in one zstd blob, each with its SHA-256 checked on unpack |
 | `prepare.mjs`, `whoami.mjs`, `upload.mjs`, `status.mjs`, `fetch.mjs` | The steps above |
 | `.env.example` | Layout of the wallet variables |
 | `uncompressed-ballots/`, `out/`, `post-processing/` | Proof data (git-ignored) |

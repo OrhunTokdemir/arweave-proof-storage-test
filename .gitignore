@@ -35,3 +35,8 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
+
+# ---- Test / alternative-payment outputs ----
+out-dev/
+out-l1/
+post-processing-dev/

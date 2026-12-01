@@ -1,7 +1,7 @@
 // Benchmark every storage method over 2^k proofs. See README "Benchmark".
 //   node bench.mjs predict [--min-exp 3] [--max-exp 16] [--concurrency 8]
 //   node bench.mjs topup <SOL> [--yes]
-//   node bench.mjs run --methods dev-chunked,dev-batch,mainnet-read[,arlocal] [--min-exp 3] [--max-exp 10] [--concurrency 8] [--yes]
+//   node bench.mjs run --methods dev-chunked,mainnet-read[,arlocal,dev-batch] [--min-exp 3] [--max-exp 10] [--concurrency 8] [--yes]
 //   node bench.mjs run --methods mainnet-free --mainnet --yes-permanent ...   (permanent, public, opt-in)
 //   node bench.mjs report <results.json>
 //   node bench.mjs status <results.json>
@@ -14,9 +14,9 @@ import { loadWallet, loadSolanaKey, solanaAddress, solanaRpcUrl } from './lib/wa
 import { compress } from './lib/common.mjs';
 import { dataset, datasetSizes, isSynthetic } from './lib/bench/datasets.mjs';
 import { pricingSnapshot, itemOverhead, MAIN, DEV } from './lib/bench/pricing.mjs';
-import { METHODS, SAMPLE_TAGS, DEFAULT_SPEED, predict, write, read, availability, confirmed, mainnetRead, GATEWAYS } from './lib/bench/methods.mjs';
+import { METHODS, SAMPLE_TAGS, DEFAULT_SPEED, predict, write, read, lookup, availability, confirmed, mainnetRead, mainnetLookup, GATEWAYS } from './lib/bench/methods.mjs';
 import { now, rssSampler, sysInfo, mb, rate, round, pct, pollUntil, retry } from './lib/bench/metrics.mjs';
-import { writeReports, printTable, PREDICT_COLS, RUN_COLS, READ_COLS } from './lib/bench/report.mjs';
+import { writeReports, printTable, PREDICT_COLS, RUN_COLS, READ_COLS, LOOKUP_COLS, MAINNET_LOOKUP_COLS } from './lib/bench/report.mjs';
 
 const argv = process.argv.slice(2);
 const cmd = argv[0];
@@ -26,6 +26,9 @@ const minExp = Number(opt('min-exp', 3));
 const concurrency = Number(opt('concurrency', 8));
 const RESULTS_DIR = 'bench-results';
 const RUN_CAP_EXP = 10;
+const DEFAULT_METHODS = 'dev-chunked,mainnet-read'; // one separate item set per proof: the voter use case
+// Upload concurrency for n proofs: fewer parallel requests on big runs so the dev service does not rate-limit (429).
+const concurrencyFor = (n) => (n >= 1024 ? Math.min(concurrency, 4) : concurrency);
 
 // ---------------------------------------------------------------- clients (keys never printed)
 function clients() {
@@ -126,12 +129,12 @@ async function cmdPredict() {
   const runRange = range.filter((e) => e <= RUN_CAP_EXP);
   let free = res.pricing.dev.freeRemaining ?? res.pricing.dev.freeLifetime;
   let winc = 0;
-  for (const exp of runRange) for (const id of ['dev-chunked', 'dev-batch']) {
+  for (const exp of runRange) for (const id of DEFAULT_METHODS.split(',').filter((x) => METHODS[x])) {
     const p = predict(id, datasetSizes(2 ** exp), { pricing: res.pricing, overhead, speeds, concurrency, freeLeft: free });
     free = Math.max(0, free - p.freeBytes);
     winc += p.chargedWinc;
   }
-  console.log(`\nDefault run (dev-chunked + dev-batch, 2^${minExp}..2^${Math.min(RUN_CAP_EXP, maxExp)}): ≈ ${winc.toLocaleString()} winc ≈ ${(winc / res.pricing.dev.wincPerSol).toFixed(4)} devnet SOL; dev credits now ${res.pricing.dev.balanceWinc?.toLocaleString() ?? '?'} winc.`);
+  console.log(`\nDefault run (${DEFAULT_METHODS}, 2^${minExp}..2^${Math.min(RUN_CAP_EXP, maxExp)}): ≈ ${winc.toLocaleString()} winc ≈ ${(winc / res.pricing.dev.wincPerSol).toFixed(4)} devnet SOL; dev credits now ${res.pricing.dev.balanceWinc?.toLocaleString() ?? '?'} winc.`);
   console.log(`Reports: ${dir}/report.{md,html}, results.{json,csv}`);
 }
 
@@ -175,7 +178,7 @@ async function balances(c, env) {
 
 async function cmdRun() {
   const maxExp = Number(opt('max-exp', RUN_CAP_EXP));
-  const ids = String(opt('methods', 'dev-chunked,dev-batch,mainnet-read')).split(',').map((s) => s.trim()).filter(Boolean);
+  const ids = String(opt('methods', DEFAULT_METHODS)).split(',').map((s) => s.trim()).filter(Boolean);
   for (const id of ids) {
     if (id === 'mainnet-read') continue;
     if (!METHODS[id]) throw new Error(`unknown method ${id}; known: ${Object.keys(METHODS).join(', ')}, mainnet-read`);
@@ -199,12 +202,12 @@ async function cmdRun() {
   const need = { dev: 0, main: 0 };
   for (const exp of range) for (const id of uploadIds) {
     const env = METHODS[id].env;
-    const p = predict(id, datasetSizes(2 ** exp), { pricing, overhead, speeds, concurrency, speed: speeds[id] ?? DEFAULT_SPEED, freeLeft: free[env] ?? 0 });
+    const p = predict(id, datasetSizes(2 ** exp), { pricing, overhead, speeds, concurrency: concurrencyFor(2 ** exp), speed: speeds[id] ?? DEFAULT_SPEED, freeLeft: free[env] ?? 0 });
     if (env in free) { free[env] = Math.max(0, free[env] - p.freeBytes); need[env] += p.chargedWinc; }
-    plan.push({ method: id, exp, n: 2 ** exp, ...p, wireMB: mb(p.wireBytes) });
+    plan.push({ method: id, exp, n: 2 ** exp, concurrency: concurrencyFor(2 ** exp), ...p, wireMB: mb(p.wireBytes) });
   }
   console.log(`Plan: ${uploadIds.join(', ')} for 2^${minExp}..2^${maxExp}${ids.includes('mainnet-read') ? ' + mainnet-read' : ''}`);
-  printTable([['method', 'method'], ['exp', '2^'], ['items', 'items'], ['wireMB', 'wire MB'], ['freeItems', 'free items'], ['chargedWinc', 'charged winc'], ['sol', 'SOL'], ['estUploadS', 'est. up s'], ['estRetrieveS', 'est. read s']], plan);
+  printTable([['method', 'method'], ['exp', '2^'], ['concurrency', 'parallel'], ['items', 'items'], ['wireMB', 'wire MB'], ['freeItems', 'free items'], ['chargedWinc', 'charged winc'], ['sol', 'SOL'], ['estUploadS', 'est. up s'], ['estRetrieveS', 'est. read s']], plan);
   console.log(`Needs ≈ ${need.dev.toLocaleString()} winc on dev (have ${pricing.dev.balanceWinc?.toLocaleString() ?? '?'}), ${need.main.toLocaleString()} winc on mainnet (have ${pricing.main.balanceWinc?.toLocaleString() ?? '?'}).`);
   if (need.dev > (pricing.dev.balanceWinc ?? 0) * 0.95 && need.dev > 0) throw new Error('not enough Turbo dev credits for this plan: run `node bench.mjs topup <SOL> --yes` first');
   if (need.main > (pricing.main.balanceWinc ?? 0)) throw new Error('mainnet plan exceeds the free tier and there are no credits; aborting');
@@ -220,9 +223,12 @@ async function cmdRun() {
     const local = existsSync('uncompressed-ballots') ? readdirSync('uncompressed-ballots').filter((f) => f.endsWith('.bin')) : [];
     const file = local.length ? readFileSync(join('uncompressed-ballots', local[0])) : null;
     res.reads = await mainnetRead(file);
+    res.lookups = await mainnetLookup(file);
     save();
     console.log('\n== mainnet read');
     printTable(READ_COLS, res.reads);
+    console.log('\n== mainnet find by receipt');
+    printTable(MAINNET_LOOKUP_COLS, res.lookups);
   }
 
   for (const exp of range) {
@@ -235,7 +241,10 @@ async function cmdRun() {
     const z = zs.reduce((a, b) => a + b, 0);
     for (const id of uploadIds) {
       const m = METHODS[id];
-      const row = { method: id, exp, n, data: isSynthetic(n) ? 'synthetic' : 'real', rawMB: mb(raw), zMB: mb(z), compressMs };
+      const conc = concurrencyFor(n);
+      // One election per row: real proofs repeat across sizes, so the Election-Id keeps each lookup unambiguous.
+      const electionId = `bench-${res.meta.started.replace(/[:.]/g, '-')}-${id}-2e${exp}`;
+      const row = { method: id, exp, n, data: isSynthetic(n) ? 'synthetic' : 'real', rawMB: mb(raw), zMB: mb(z), compressMs, concurrency: conc, electionId };
       const pred = plan.find((p) => p.method === id && p.exp === exp);
       row.predictedWinc = pred?.chargedWinc ?? null;
       const rss = rssSampler();
@@ -245,7 +254,7 @@ async function cmdRun() {
           if (!up) throw new Error('ArLocal not running on :1984 (skipped)');
         }
         const before = await balances(c, m.env);
-        const w = await write(id, proofs, { ...c, concurrency });
+        const w = await write(id, proofs, { ...c, concurrency: conc, electionId });
         Object.assign(row, {
           items: w.items, payloadMB: mb(w.payload), wireMB: mb(w.wire), overheadPct: round(((w.wire - w.payload) / w.payload) * 100, 2),
           signMs: round(w.signMs, 0), uploadMs: round(w.ms, 0), uploadMBps: rate(w.wire, w.ms), itemsPerSec: round(w.items / (w.ms / 1000), 2),
@@ -261,19 +270,23 @@ async function cmdRun() {
         row.usd = model ? round(w.winc * model.usdPerWinc, 4) : 0;
         row.sol = m.env === 'dev' ? round(w.winc / pricing.dev.wincPerSol, 6) : null;
         if (row.available === false) throw new Error('not readable from the gateway within 300 s');
-        Object.assign(row, await read(id, w, proofs, { concurrency }));
+        // The voter use case first (a few small reads), then the full restore of every proof.
+        Object.assign(row, await lookup(id, w, proofs));
+        Object.assign(row, await read(id, w, proofs, { concurrency: conc }));
       } catch (e) {
         row.error = String(e?.message ?? e).slice(0, 300);
       }
       row.peakRssMB = rss.stop();
       res.runs.push(row);
       save();
-      printTable(RUN_COLS.filter(([k]) => ['method', 'exp', 'items', 'wireMB', 'uploadMs', 'uploadMBps', 'lastAvailMs', 'chargedWinc', 'downloadMs', 'singleProofMs', 'singleRangeMs', 'identical', 'error'].includes(k)), [row]);
+      printTable(RUN_COLS.filter(([k]) => ['method', 'exp', 'items', 'wireMB', 'uploadMs', 'uploadMBps', 'lastAvailMs', 'chargedWinc', 'downloadMs', 'identical', 'readError', 'error'].includes(k)), [row]);
+      if (row.lookupN) printTable(LOOKUP_COLS.filter(([k]) => k !== 'electionId'), [row]);
     }
   }
   res.meta.finished = new Date().toISOString();
   save();
   console.log(`\nReports: ${dir}/report.{md,html}, results.{json,csv}`);
+  process.exit(0); // open keep-alive sockets would otherwise keep Node running
 }
 
 async function cmdReport() {

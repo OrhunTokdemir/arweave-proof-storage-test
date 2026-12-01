@@ -43,12 +43,18 @@ directly with `node`.
 - `arlocal-test.mjs`: integration test against a local ArLocal (`ARLOCAL_URL`, local hosts only,
   throwaway in-memory key). npm install of `arlocal` is blocked (git dependency); run it with Docker.
 - `bench.mjs` + `lib/bench/`:
-  - `datasets.mjs`: real ≤ 2^7, seeded synthetic from 2^8;
+  - `datasets.mjs`: real ≤ 2^7, seeded synthetic from 2^8 (named by 64-hex pseudo-nullifiers);
   - `pricing.mjs`: linear Turbo model from two quotes, signed-item overhead, L1 `/price`;
-  - `methods.mjs`: `predict`, `write`, `read`, `availability`, `confirmed`, `mainnetRead`;
+  - `methods.mjs`:
+    - `predict`, `write`, `read`, `availability`, `confirmed`, `mainnetRead`;
+    - `findByReceipt`, `lookup`, `mainnetLookup`: the voter use case (a GraphQL query by
+      owner + `Election-Id` + `Proof-Id` = nullifier, then download);
+    - `PaymentRequired`: the ar-io.dev HTTP 402 egress fee is recorded, never paid;
   - `metrics.mjs`, `report.mjs`.
 
-  It uses batch format `voter-stark-batch/v2` (per-proof zstd + offsets header, for `Range` reads).
+  Every proof must stay a separate set of items (the voter fetches only their own). Default
+  methods: `dev-chunked,mainnet-read`. `dev-batch` (format `voter-stark-batch/v2`, all proofs in
+  one item) runs only by name, for comparison. Each bench row uses its own `Election-Id`.
 - `docs/payment-options.md`: prices, the comparison, and the ArLocal report.
 
 ## Rules

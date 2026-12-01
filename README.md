@@ -119,23 +119,52 @@ Every command that spends real AR needs `--yes`; without it, it only prints a qu
 
 ## Benchmark (`bench.mjs`)
 
-Compares every method over 2^3 … 2^16 proofs: bytes written (payload and signed wire bytes),
-write, availability, confirmation and read times, single-proof latency (including HTTP `Range`
-into a batch), credits/SOL/AR/USD charged vs predicted, retries, integrity and memory.
+Benchmarks the voter use case over 2^3 … 2^16 proofs. Every proof is stored as its own items:
+≤ 100 KB zstd chunks plus one index item. Each item is tagged with the proof's nullifier
+(`Proof-Id`, the value on the voter's receipt) and an `Election-Id`.
+
+After the election, a voter finds their own proof by receipt in two steps:
+1. A GraphQL query on the gateway, filtered by the publisher's address, `Election-Id` and
+   `Proof-Id = <nullifier>`. The owner filter means nobody else can plant a proof under the
+   same tags.
+2. A download of the index and chunks, restored byte-for-byte.
+
+Checking the proof itself is out of scope here.
+
+Measured per size:
+- **Upload:** bytes written (payload and signed wire bytes), write time, retries, and
+  credits/SOL/USD charged vs predicted.
+- **Availability:** availability and confirmation times, and how long until GraphQL can find
+  the newest proof.
+- **Find by receipt:** for 32 sampled voters, find, download and total time (p50/p95) and KB
+  per voter.
+- **Full restore:** a restore of every proof, plus integrity, tamper rejection and memory.
+
+The same lookup runs read-only against the proof already stored on mainnet, via three gateways.
+
 Real proofs are used up to 2^7 (from the plonky3 `proofs/ballots`, or `BENCH_PROOF_DIR`). From
-2^8 the proofs are seeded synthetic data with the same sizes, generated in memory.
+2^8 on, the proofs are seeded synthetic data with the same sizes and 64-hex pseudo-nullifiers,
+generated in memory.
+
+`dev-batch` packs all proofs into one item. It doesn't fit the use case and isn't run by default,
+but it can be named in `--methods` for comparison.
+
+**Test gateway limit:** `ar-io.dev` answers HTTP 402 (an x402 USDC download fee) after heavy
+downloads from one IP, and for single requests over a few MB. The bench records this as
+"payment required" and never pays it.
 
 ```bash
 node bench.mjs predict --max-exp 16           # free: exact prices for every method and size
 node bench.mjs topup 0.3 --yes                # devnet SOL -> Turbo dev credits (measured)
-node bench.mjs run --methods dev-chunked,dev-batch,mainnet-read --max-exp 10        # dry run: plan + cost
-node bench.mjs run --methods dev-chunked,dev-batch,mainnet-read --max-exp 10 --yes  # upload + measure
+node bench.mjs run --max-exp 10              # dry run: plan + cost (default: dev-chunked,mainnet-read)
+node bench.mjs run --max-exp 10 --yes        # upload + measure
 node bench.mjs run --methods arlocal --yes    # needs ArLocal on :1984 (Docker)
 node bench.mjs status bench-results/<ts>/results.json
 ```
 
 - **Mainnet uploads** (`mainnet-free`) need `--mainnet --yes-permanent`.
-- **Sizes above 2^10** need `--yes-large`.
+- **Sizes above 2^10** need `--yes-large`. From 2^10, uploads run 4 at a time, to stay under the
+  dev service's rate limit.
 - **`mainnet-l1`** is predict-only.
 - **Without `--yes`**, `run` only prints the plan with its predicted cost and refuses if credits
   are short.

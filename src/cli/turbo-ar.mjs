@@ -1,17 +1,17 @@
-// Buy Turbo credits with AR (MAINNET). After a top-up, `node upload.mjs --allow-paid` spends them.
+// Buy Turbo credits with AR (MAINNET). After a top-up, `node src/cli/upload.mjs --allow-paid` spends them.
 // Usage:
-//   node turbo-ar.mjs quote <AR>         credits for that much AR + current balance (read-only)
-//   node turbo-ar.mjs topup <AR> --yes   sends real AR to Turbo
+//   node src/cli/turbo-ar.mjs quote <AR>         credits for that much AR + current balance (read-only)
+//   node src/cli/turbo-ar.mjs topup <AR> --yes   sends real AR to Turbo
 import Arweave from 'arweave';
 import { TurboFactory } from '@ardrive/turbo-sdk';
-import { loadWallet } from './lib/wallet.mjs';
-import { UPLOAD_URL } from './lib/common.mjs';
+import { loadWallet } from '../lib/wallet.mjs';
+import { UPLOAD_URL } from '../lib/common.mjs';
 
 const [cmd, amountArg] = process.argv.slice(2);
 const yes = process.argv.includes('--yes');
 const amount = Number(amountArg);
 if (!['quote', 'topup'].includes(cmd) || !(amount > 0)) {
-  console.log('usage: node turbo-ar.mjs quote <AR> | topup <AR> --yes');
+  console.log('usage: node src/cli/turbo-ar.mjs quote <AR> | topup <AR> --yes');
   process.exit(1);
 }
 

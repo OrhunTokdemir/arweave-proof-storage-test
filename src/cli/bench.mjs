@@ -1,22 +1,24 @@
 // Benchmark every storage method over 2^k proofs. See README "Benchmark".
-//   node bench.mjs predict [--min-exp 3] [--max-exp 16] [--concurrency 8]
-//   node bench.mjs topup <SOL> [--yes]
-//   node bench.mjs run --methods dev-chunked,mainnet-read[,arlocal,dev-batch] [--min-exp 3] [--max-exp 10] [--concurrency 8] [--yes]
-//   node bench.mjs run --methods mainnet-free --mainnet --yes-permanent ...   (permanent, public, opt-in)
-//   node bench.mjs report <results.json>
-//   node bench.mjs status <results.json>
+//   node src/cli/bench.mjs predict [--min-exp 3] [--max-exp 16] [--concurrency 8]
+//   node src/cli/bench.mjs topup <SOL> [--yes]
+//   node src/cli/bench.mjs run --methods dev-chunked,mainnet-read[,arlocal,dev-batch] [--min-exp 3] [--max-exp 10] [--concurrency 8] [--yes]
+//   node src/cli/bench.mjs run --methods mainnet-free --mainnet --yes-permanent ...   (permanent, public, opt-in)
+//   node src/cli/bench.mjs report <results.json>
+//   node src/cli/bench.mjs status <results.json>
 // Keys come from .env via lib/wallet.mjs; only public addresses are ever printed.
 import { mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { TurboFactory, developmentTurboConfiguration } from '@ardrive/turbo-sdk';
 import { Connection, PublicKey, LAMPORTS_PER_SOL } from '@solana/web3.js';
-import { loadWallet, loadSolanaKey, solanaAddress, solanaRpcUrl } from './lib/wallet.mjs';
-import { compress } from './lib/common.mjs';
-import { dataset, datasetSizes, isSynthetic } from './lib/bench/datasets.mjs';
-import { pricingSnapshot, itemOverhead, MAIN, DEV } from './lib/bench/pricing.mjs';
-import { METHODS, SAMPLE_TAGS, DEFAULT_SPEED, predict, write, read, lookup, availability, confirmed, mainnetRead, mainnetLookup, GATEWAYS } from './lib/bench/methods.mjs';
-import { now, rssSampler, sysInfo, mb, rate, round, pct, pollUntil, retry } from './lib/bench/metrics.mjs';
-import { writeReports, printTable, PREDICT_COLS, RUN_COLS, READ_COLS, LOOKUP_COLS, MAINNET_LOOKUP_COLS } from './lib/bench/report.mjs';
+import { loadWallet, loadSolanaKey, solanaAddress, solanaRpcUrl } from '../lib/wallet.mjs';
+import { compress } from '../lib/common.mjs';
+import { dataset, datasetSizes, isSynthetic } from '../bench/datasets.mjs';
+import { pricingSnapshot, itemOverhead, MAIN, DEV } from '../bench/pricing.mjs';
+import { METHODS, SAMPLE_TAGS, DEFAULT_SPEED, predict, write, read, lookup, availability, confirmed, mainnetRead, mainnetLookup, GATEWAYS } from '../bench/methods.mjs';
+import { now, rssSampler, sysInfo, mb, rate, round, pct, pollUntil, retry } from '../bench/metrics.mjs';
+import { makePayer, evmAddress } from '../bench/x402.mjs';
+import { writeReports, printTable, PREDICT_COLS, RUN_COLS, READ_COLS, LOOKUP_COLS, MAINNET_LOOKUP_COLS } from '../bench/report.mjs';
+import { root } from '../lib/paths.mjs';
 
 const argv = process.argv.slice(2);
 const cmd = argv[0];
@@ -24,7 +26,12 @@ const flag = (name) => argv.includes(`--${name}`);
 const opt = (name, def) => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : def; };
 const minExp = Number(opt('min-exp', 3));
 const concurrency = Number(opt('concurrency', 8));
-const RESULTS_DIR = 'bench-results';
+const RESULTS_DIR = root('bench-results');
+// --json: machine-readable lines for the web UI (@@plan, @@quote, @@dir, @@error), next to the normal output.
+const JSON_OUT = flag('json');
+const emit = (tag, v) => { if (JSON_OUT) console.log(`@@${tag} ${JSON.stringify(v)}`); };
+// ar-io.dev's x402 quote: 3167 USDC units (0.003167 USDC) for 31,666,276 bytes ≈ 0.10 USDC per GB.
+const X402_USDC_PER_BYTE = 0.003167 / 31_666_276;
 const RUN_CAP_EXP = 10;
 const DEFAULT_METHODS = 'dev-chunked,mainnet-read'; // one separate item set per proof: the voter use case
 // Upload concurrency for n proofs: fewer parallel requests on big runs so the dev service does not rate-limit (429).
@@ -140,13 +147,14 @@ async function cmdPredict() {
 
 async function cmdTopup() {
   const sol = Number(argv[1]);
-  if (!(sol > 0)) throw new Error('usage: node bench.mjs topup <SOL> [--yes]');
+  if (!(sol > 0)) throw new Error('usage: node src/cli/bench.mjs topup <SOL> [--yes]');
   const c = clients();
   if (!c.devTurbo) throw new Error(`Solana key: ${c.solanaError}`);
   const conn = new Connection(solanaRpcUrl());
   const lamports = Math.round(sol * LAMPORTS_PER_SOL);
   const quote = Number((await c.devTurbo.getWincForToken({ tokenAmount: lamports })).winc);
   console.log(`${c.solanaAddress}: ${sol} devnet SOL ≈ ${quote.toLocaleString()} winc on Turbo dev`);
+  emit('quote', { sol, winc: quote, address: c.solanaAddress });
   if (!flag('yes')) { console.log('dry run; add --yes to send it'); return; }
   const { res, dir, save } = newResults(`topup ${sol}`);
   const solBefore = await conn.getBalance(new PublicKey(c.solanaAddress));
@@ -186,6 +194,13 @@ async function cmdRun() {
     if (METHODS[id].optIn && !(flag('mainnet') && flag('yes-permanent'))) throw new Error(`${id} uploads PERMANENT public data: add --mainnet --yes-permanent`);
   }
   if (maxExp > RUN_CAP_EXP && !flag('yes-large')) throw new Error(`max-exp above ${RUN_CAP_EXP} needs --yes-large (see the prediction first)`);
+  const pay402 = flag('pay-402');
+  const maxUsdc = Number(opt('max-usdc', NaN));
+  if (pay402) {
+    if (!(maxUsdc > 0)) throw new Error('--pay-402 needs --max-usdc <cap>, e.g. --max-usdc 0.05');
+    const evm = evmAddress();
+    if (evm.error) throw new Error(`x402: ${evm.error}`);
+  }
   const c = clients();
   if (ids.some((id) => METHODS[id]?.env === 'dev') && !c.devTurbo) throw new Error(`Solana key: ${c.solanaError}`);
   if (ids.some((id) => METHODS[id]?.env === 'main') && !c.mainTurbo) throw new Error(`Arweave key: ${c.arweaveError}`);
@@ -209,19 +224,34 @@ async function cmdRun() {
   console.log(`Plan: ${uploadIds.join(', ')} for 2^${minExp}..2^${maxExp}${ids.includes('mainnet-read') ? ' + mainnet-read' : ''}`);
   printTable([['method', 'method'], ['exp', '2^'], ['concurrency', 'parallel'], ['items', 'items'], ['wireMB', 'wire MB'], ['freeItems', 'free items'], ['chargedWinc', 'charged winc'], ['sol', 'SOL'], ['estUploadS', 'est. up s'], ['estRetrieveS', 'est. read s']], plan);
   console.log(`Needs ≈ ${need.dev.toLocaleString()} winc on dev (have ${pricing.dev.balanceWinc?.toLocaleString() ?? '?'}), ${need.main.toLocaleString()} winc on mainnet (have ${pricing.main.balanceWinc?.toLocaleString() ?? '?'}).`);
-  if (need.dev > (pricing.dev.balanceWinc ?? 0) * 0.95 && need.dev > 0) throw new Error('not enough Turbo dev credits for this plan: run `node bench.mjs topup <SOL> --yes` first');
-  if (need.main > (pricing.main.balanceWinc ?? 0)) throw new Error('mainnet plan exceeds the free tier and there are no credits; aborting');
+  if (need.dev > (pricing.dev.balanceWinc ?? 0) * 0.95 && need.dev > 0) throw new Error('not enough Turbo dev credits for this plan: run `node src/cli/bench.mjs topup <SOL> --yes` first');
+  // Upper bound for the test gateway's download fee: every byte of every full restore paid (the first ~30 MB per IP are free).
+  const restoreBytes = plan.filter((p) => METHODS[p.method].env === 'dev').reduce((a, p) => a + p.payloadBytes, 0);
+  const x402Max = round(restoreBytes * X402_USDC_PER_BYTE, 6);
+  console.log(`Test-gateway download fee if every restore byte were charged: ≤ ${x402Max} USDC${pay402 ? `, paying up to ${maxUsdc} USDC (--pay-402)` : ' (not paid: 402s are recorded; add --pay-402 --max-usdc <cap> to pay)'}.`);
+  const verdict = need.dev > (pricing.dev.balanceWinc ?? 0) * 0.95 && need.dev > 0 ? 'not enough Turbo dev credits for this plan: top up first'
+    : need.main > (pricing.main.balanceWinc ?? 0) ? 'mainnet plan exceeds the free tier and there are no credits' : null;
+  emit('plan', {
+    methods: ids, minExp, maxExp, concurrency, pay402, maxUsdc: pay402 ? maxUsdc : null, rows: plan,
+    need, have: { dev: pricing.dev.balanceWinc ?? null, main: pricing.main.balanceWinc ?? null },
+    wincPerSol: pricing.dev.wincPerSol, usdPerWincDev: pricing.dev.usdPerWinc, needSol: round(need.dev / pricing.dev.wincPerSol, 6),
+    x402MaxUsdc: x402Max, error: verdict,
+  });
+  if (verdict) throw new Error(verdict);
   if (!flag('yes')) { console.log('dry run; add --yes to upload'); return; }
 
+  const payer = pay402 ? await makePayer({ maxUsdc }) : null;
   const { res, dir, save } = newResults(`run ${argv.slice(1).join(' ')}`);
+  emit('dir', dir);
   res.pricing = pricing;
   res.meta.overhead = overhead;
-  res.meta.addresses = { solana: c.solanaAddress ?? null };
+  res.meta.addresses = { solana: c.solanaAddress ?? null, evm: payer?.address ?? null };
+  if (payer) res.meta.x402 = { capUsdc: maxUsdc, spentUsdc: 0, payments: 0 };
   save();
 
   if (ids.includes('mainnet-read')) {
-    const local = existsSync('uncompressed-ballots') ? readdirSync('uncompressed-ballots').filter((f) => f.endsWith('.bin')) : [];
-    const file = local.length ? readFileSync(join('uncompressed-ballots', local[0])) : null;
+    const local = existsSync(root('uncompressed-ballots')) ? readdirSync(root('uncompressed-ballots')).filter((f) => f.endsWith('.bin')) : [];
+    const file = local.length ? readFileSync(join(root('uncompressed-ballots'), local[0])) : null;
     res.reads = await mainnetRead(file);
     res.lookups = await mainnetLookup(file);
     save();
@@ -259,7 +289,7 @@ async function cmdRun() {
           items: w.items, payloadMB: mb(w.payload), wireMB: mb(w.wire), overheadPct: round(((w.wire - w.payload) / w.payload) * 100, 2),
           signMs: round(w.signMs, 0), uploadMs: round(w.ms, 0), uploadMBps: rate(w.wire, w.ms), itemsPerSec: round(w.items / (w.ms / 1000), 2),
           itemP50: round(pct(w.lat, 50), 0), itemP95: round(pct(w.lat, 95), 0), itemMax: round(Math.max(...w.lat), 0),
-          retries: w.stats.retries, throttled: w.stats.throttled, chargedWinc: w.winc, sampleIds: w.sampleIds,
+          retries: w.stats.retries, throttled: w.stats.throttled, chargedWinc: w.winc, sampleIds: w.sampleIds, owner: w.owner ?? null,
         });
         Object.assign(row, await availability(id, w.sampleIds));
         Object.assign(row, await confirmed(id, w.sampleIds[1]));
@@ -271,13 +301,16 @@ async function cmdRun() {
         row.sol = m.env === 'dev' ? round(w.winc / pricing.dev.wincPerSol, 6) : null;
         if (row.available === false) throw new Error('not readable from the gateway within 300 s');
         // The voter use case first (a few small reads), then the full restore of every proof.
-        Object.assign(row, await lookup(id, w, proofs));
-        Object.assign(row, await read(id, w, proofs, { concurrency: conc }));
+        const paidBefore = payer?.spent() ?? 0, paysBefore = payer?.payments() ?? 0;
+        Object.assign(row, await lookup(id, w, proofs, { fetch: payer?.fetch }));
+        Object.assign(row, await read(id, w, proofs, { concurrency: conc, fetch: payer?.fetch }));
+        if (payer) { row.x402Paid = round(payer.spent() - paidBefore, 6); row.x402Payments = payer.payments() - paysBefore; }
       } catch (e) {
         row.error = String(e?.message ?? e).slice(0, 300);
       }
       row.peakRssMB = rss.stop();
       res.runs.push(row);
+      if (payer) Object.assign(res.meta.x402, { spentUsdc: round(payer.spent(), 6), payments: payer.payments(), refused: payer.refused() });
       save();
       printTable(RUN_COLS.filter(([k]) => ['method', 'exp', 'items', 'wireMB', 'uploadMs', 'uploadMBps', 'lastAvailMs', 'chargedWinc', 'downloadMs', 'identical', 'readError', 'error'].includes(k)), [row]);
       if (row.lookupN) printTable(LOOKUP_COLS.filter(([k]) => k !== 'electionId'), [row]);
@@ -286,7 +319,6 @@ async function cmdRun() {
   res.meta.finished = new Date().toISOString();
   save();
   console.log(`\nReports: ${dir}/report.{md,html}, results.{json,csv}`);
-  process.exit(0); // open keep-alive sockets would otherwise keep Node running
 }
 
 async function cmdReport() {
@@ -311,7 +343,14 @@ async function cmdStatus() {
 
 const commands = { predict: cmdPredict, topup: cmdTopup, run: cmdRun, report: cmdReport, status: cmdStatus };
 if (!commands[cmd]) {
-  console.log('usage: node bench.mjs predict | topup <SOL> [--yes] | run --methods <list> [--yes] | report <results.json> | status <results.json>');
+  console.log('usage: node src/cli/bench.mjs predict | topup <SOL> [--yes] | run --methods <list> [--yes] | report <results.json> | status <results.json>');
   process.exit(1);
 }
-await commands[cmd]();
+try {
+  await commands[cmd]();
+} catch (e) {
+  emit('error', String(e?.message ?? e));
+  console.error(`error: ${e?.message ?? e}`);
+  process.exit(1);
+}
+process.exit(0); // open keep-alive sockets would otherwise keep Node running

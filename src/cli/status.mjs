@@ -1,9 +1,10 @@
 // Show Turbo's status for every uploaded tx. FINALIZED = bundle settled on Arweave L1 (permanent).
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { UPLOAD_URL } from './lib/common.mjs';
+import { UPLOAD_URL } from '../lib/common.mjs';
+import { root } from '../lib/paths.mjs';
 
-const outDir = process.argv[2] ?? 'out';
+const outDir = process.argv[2] ?? root('out');
 let pending = 0;
 for (const proofId of readdirSync(outDir).sort()) {
   const recordPath = join(outDir, proofId, 'upload.json');

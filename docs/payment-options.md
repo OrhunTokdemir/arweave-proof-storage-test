@@ -22,11 +22,11 @@ Notes:
 1. Phantom → Settings → Manage Accounts → your devnet account → **Show Private Key**. Paste the base58
    string into `.env` as `SOLANA_PRIVATE_KEY` (layout in `.env.example`). Use an account that only
    holds devnet SOL; the same key controls the mainnet address.
-2. `node sol-devnet.mjs whoami`: address, devnet SOL, Turbo dev credits, dev free-tier limits.
-3. `node sol-devnet.mjs topup 0.1` (quote) → `node sol-devnet.mjs topup 0.1 --yes` (send).
-4. `node sol-devnet.mjs upload "<plonky3>/proofs/ballots"`: all 222 ballots as one batch
+2. `node src/cli/sol-devnet.mjs whoami`: address, devnet SOL, Turbo dev credits, dev free-tier limits.
+3. `node src/cli/sol-devnet.mjs topup 0.1` (quote) → `node src/cli/sol-devnet.mjs topup 0.1 --yes` (send).
+4. `node src/cli/sol-devnet.mjs upload "<plonky3>/proofs/ballots"`: all 222 ballots as one batch
    (27,463,205 B raw → 25,713,093 B zstd). Because that is above the 5 MiB free item, credits are spent.
-5. `node sol-devnet.mjs fetch <txId> "<plonky3>/proofs/ballots"`: restore and byte-compare all 222.
+5. `node src/cli/sol-devnet.mjs fetch <txId> "<plonky3>/proofs/ballots"`: restore and byte-compare all 222.
 
 The dev service (`upload.services.ar-io.dev`, gateway `ar-io.dev`) is the Turbo SDK's
 `developmentTurboConfiguration`. Data there is **not permanent**. The script refuses mainnet URLs.
@@ -58,7 +58,7 @@ Nothing leaves your machine, and you need no wallet funds.
 **Suggestions**
 1. Use ArLocal only for **CI/offline tests** of the format and restore logic, never as storage.
 2. Run it in Docker (`sudo docker run --rm -p 1984:1984 textury/arlocal`) instead of npm, to avoid
-   the git dependency. Then `node arlocal-test.mjs`. Add `"test": "node arlocal-test.mjs"` when CI
+   the git dependency. Then `node src/cli/arlocal-test.mjs`. Add `"test": "node src/cli/arlocal-test.mjs"` when CI
    has Docker.
 3. For testing Turbo-specific behaviour, use the **Turbo dev service** (`sol-devnet.mjs`) instead.
    It is real bundling infrastructure and only the data is temporary.

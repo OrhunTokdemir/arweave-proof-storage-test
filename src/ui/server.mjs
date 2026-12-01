@@ -1,0 +1,351 @@
+// Local web UI for the benchmark: `npm run ui` → http://127.0.0.1:8787
+// Plain node:http, no framework. Listens on 127.0.0.1 only and rejects foreign Host/Origin headers
+// (DNS rebinding, cross-site requests). Keys stay in this process: the page only ever gets public addresses.
+// Uploads and top-ups run the bench CLI as a child process, and only after a dry run whose confirm token matches.
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { join, extname } from 'node:path';
+import bs58 from 'bs58';
+import Arweave from 'arweave';
+import { Connection, PublicKey } from '@solana/web3.js';
+import { TurboFactory, developmentTurboConfiguration } from '@ardrive/turbo-sdk';
+import { root, ROOT } from '../lib/paths.mjs';
+import { sha256 } from '../lib/common.mjs';
+import { loadWallet, loadSolanaKey, solanaAddress, solanaRpcUrl } from '../lib/wallet.mjs';
+import { MAIN } from '../bench/pricing.mjs';
+import { METHODS, GATEWAYS, MAINNET_READ_GATEWAYS, KNOWN_NULLIFIER, KNOWN_PUBLISHER, findByReceipt, fetchProof } from '../bench/methods.mjs';
+import { realProofs, syntheticNullifier, REAL_MAX_EXP } from '../bench/datasets.mjs';
+import { retry, now, round } from '../bench/metrics.mjs';
+import { evmAddress, usdcBalance, makePayer } from '../bench/x402.mjs';
+
+const PORT = Number(process.env.UI_PORT ?? 8787);
+const HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
+const ORIGINS = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`]);
+const PUBLIC = root('src/ui/public');
+const RESULTS = root('bench-results');
+const BENCH = root('src/cli/bench.mjs');
+const RUN_CAP_EXP = 10;
+const SECRET = randomBytes(32); // signs confirm tokens; new on every server start
+
+// ---------------------------------------------------------------- helpers
+const send = (res, code, body, type = 'application/json; charset=utf-8') => {
+  res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+  res.end(type.startsWith('application/json') ? JSON.stringify(body) : body);
+};
+const bad = (res, msg, code = 400) => send(res, code, { error: msg });
+async function body(req) {
+  let s = '';
+  for await (const c of req) { s += c; if (s.length > 100_000) throw new Error('body too large'); }
+  return s ? JSON.parse(s) : {};
+}
+const publisherOf = (solAddr) => createHash('sha256').update(bs58.decode(solAddr)).digest('base64url');
+const token = (obj) => createHash('sha256').update(SECRET).update(JSON.stringify(obj)).digest('hex');
+const DIR_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9-]+Z$/;
+
+// ---------------------------------------------------------------- jobs (one at a time) + console
+const sse = new Set();
+const log = [];
+function broadcast(event, data) {
+  const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const r of sse) r.write(msg);
+}
+function logLine(line, stream = 'out') {
+  const entry = { at: new Date().toISOString(), stream, line };
+  log.push(entry);
+  if (log.length > 3000) log.shift();
+  broadcast('log', entry);
+}
+
+let job = null; // { id, kind, args, status, startedAt, endedAt, dir, exitCode, child, error }
+const jobView = (j) => j && { id: j.id, kind: j.kind, args: j.args, status: j.status, startedAt: j.startedAt, endedAt: j.endedAt ?? null, dir: j.dir ?? null, exitCode: j.exitCode ?? null, error: j.error ?? null, pid: j.child?.pid ?? null };
+
+/** Run the bench CLI. Resolves with { code, tags } where tags holds the @@ lines; streams output to the console. */
+function runBench(args, onTag) {
+  const env = { ...process.env };
+  delete env.LD_PRELOAD; // editor-injected addons crash child Node processes
+  const child = spawn(process.execPath, [BENCH, ...args, '--json'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const tags = {};
+  const pump = (stream, name) => {
+    let buf = '';
+    stream.on('data', (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        if (/^bigint: Failed to load bindings/.test(line)) continue;
+        const m = /^@@(\w+) (.*)$/.exec(line);
+        if (m) { try { tags[m[1]] = JSON.parse(m[2]); onTag?.(m[1], tags[m[1]]); } catch { /* ignore */ } continue; }
+        logLine(line, name);
+      }
+    });
+  };
+  pump(child.stdout, 'out');
+  pump(child.stderr, 'err');
+  const done = new Promise((resolve) => child.on('close', (code) => resolve({ code, tags })));
+  return { child, done };
+}
+
+function startJob(kind, args) {
+  if (job?.status === 'running') throw Object.assign(new Error(`a ${job.kind} is already running`), { code: 409 });
+  const j = { id: randomBytes(6).toString('hex'), kind, args, status: 'running', startedAt: new Date().toISOString() };
+  logLine(`$ node src/cli/bench.mjs ${args.join(' ')}`, 'cmd');
+  const { child, done } = runBench(args, (tag, v) => { if (tag === 'dir') { j.dir = v.split('/').pop(); broadcast('job', jobView(j)); } if (tag === 'error') j.error = v; });
+  j.child = child;
+  job = j;
+  broadcast('job', jobView(j));
+  done.then(({ code }) => {
+    j.exitCode = code;
+    j.endedAt = new Date().toISOString();
+    if (j.status === 'running') j.status = code === 0 ? 'done' : 'error';
+    j.child = null;
+    logLine(`${kind} ${j.status} (exit ${code})`, 'cmd');
+    broadcast('job', jobView(j));
+  });
+  return j;
+}
+
+function stopJob() {
+  if (job?.status !== 'running' || !job.child) return false;
+  job.status = 'stopped';
+  const c = job.child;
+  c.kill('SIGTERM');
+  setTimeout(() => { if (c.exitCode === null) c.kill('SIGKILL'); }, 5000).unref();
+  return true;
+}
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { stopJob(); setTimeout(() => process.exit(0), 300); });
+process.on('exit', () => job?.child?.kill('SIGKILL'));
+
+// ---------------------------------------------------------------- run parameters (validated, then turned into CLI args)
+function runArgs(p) {
+  const known = new Set([...Object.keys(METHODS), 'mainnet-read']);
+  const methods = (Array.isArray(p.methods) ? p.methods : []).filter((m) => known.has(m));
+  if (!methods.length) throw new Error('pick at least one method');
+  for (const m of methods) if (METHODS[m] && !METHODS[m].runnable) throw new Error(`${m} is predict-only`);
+  const minExp = Number(p.minExp), maxExp = Number(p.maxExp), conc = Number(p.concurrency ?? 8);
+  if (!(Number.isInteger(minExp) && Number.isInteger(maxExp) && minExp >= 3 && maxExp <= 16 && minExp <= maxExp)) throw new Error('sizes must be 2^3 … 2^16, min ≤ max');
+  if (!(Number.isInteger(conc) && conc >= 1 && conc <= 16)) throw new Error('parallel uploads must be 1 … 16');
+  const args = ['run', '--methods', methods.join(','), '--min-exp', String(minExp), '--max-exp', String(maxExp), '--concurrency', String(conc)];
+  if (maxExp > RUN_CAP_EXP) { if (!p.yesLarge) throw new Error(`sizes above 2^${RUN_CAP_EXP} need the "large run" tick`); args.push('--yes-large'); }
+  if (methods.some((m) => METHODS[m]?.optIn)) { if (!p.permanent) throw new Error('mainnet uploads are permanent and public: tick "permanent"'); args.push('--mainnet', '--yes-permanent'); }
+  if (p.pay402) {
+    const cap = Number(p.maxUsdc);
+    if (!(cap > 0 && cap <= 5)) throw new Error('max USDC must be > 0 and ≤ 5');
+    args.push('--pay-402', '--max-usdc', String(cap));
+  }
+  return args;
+}
+
+// ---------------------------------------------------------------- data for the tabs
+async function wallets() {
+  const R = (fn) => retry(fn, {}, { tries: 4 });
+  const out = { solana: {}, arweave: {}, evm: {} };
+  try {
+    const key = loadSolanaKey();
+    const addr = solanaAddress(key);
+    out.solana = { address: addr, publisher: publisherOf(addr), rpc: solanaRpcUrl().replace(/\?.*$/, '').replace(/(api[-_]?key=)[^&]+/i, '$1…') };
+    const conn = new Connection(solanaRpcUrl());
+    out.solana.sol = (await R(() => conn.getBalance(new PublicKey(addr)))) / 1e9;
+    const t = TurboFactory.authenticated({ privateKey: key, token: 'solana', gatewayUrl: solanaRpcUrl(), ...developmentTurboConfiguration });
+    out.solana.turboWinc = Number((await R(() => t.getBalance())).winc);
+    out.solana.wincPerSol = Number((await R(() => t.getWincForToken({ tokenAmount: 1e9 }))).winc);
+    try { out.solana.freeBytes = (await R(() => t.getFreeStatus()))?.bytesRemaining ?? null; } catch { out.solana.freeBytes = null; }
+  } catch (e) { out.solana.error = String(e.message ?? e); }
+  try {
+    const jwk = loadWallet();
+    out.arweave.address = await Arweave.init({}).wallets.jwkToAddress(jwk);
+    const t = TurboFactory.authenticated({ privateKey: jwk, token: 'arweave', uploadServiceConfig: { url: MAIN.upload } });
+    out.arweave.turboWinc = Number((await R(() => t.getBalance())).winc);
+    try { out.arweave.freeBytes = (await R(() => t.getFreeStatus()))?.bytesRemaining ?? null; } catch { out.arweave.freeBytes = null; }
+  } catch (e) { out.arweave.error = String(e.message ?? e); }
+  const evm = evmAddress();
+  if (evm.error) out.evm.error = evm.error;
+  else {
+    out.evm.address = evm.address;
+    try { out.evm.usdc = await R(() => usdcBalance(evm.address)); } catch (e) { out.evm.error = `balance: ${e.message}`; }
+  }
+  return out;
+}
+
+function listResults() {
+  if (!existsSync(RESULTS)) return [];
+  return readdirSync(RESULTS).filter((d) => DIR_RE.test(d) && existsSync(join(RESULTS, d, 'results.json'))).sort().reverse().map((d) => {
+    try {
+      const r = JSON.parse(readFileSync(join(RESULTS, d, 'results.json'), 'utf8'));
+      const exps = (r.runs ?? []).map((x) => x.exp);
+      const kind = r.runs?.length ? 'run' : r.topup ? 'topup' : r.predict?.length ? 'predict' : 'empty';
+      return {
+        dir: d, kind, started: r.meta?.started, finished: r.meta?.finished ?? null, command: r.meta?.command,
+        rows: r.runs?.length ?? 0, minExp: exps.length ? Math.min(...exps) : null, maxExp: exps.length ? Math.max(...exps) : null,
+        errors: (r.runs ?? []).filter((x) => x.error).length, methods: [...new Set((r.runs ?? []).map((x) => x.method))],
+      };
+    } catch { return { dir: d, kind: 'unreadable' }; }
+  });
+}
+
+/** Prefill values for "Find a proof": per row of the newest run, its election id and a few voter nullifiers. */
+function findExamples(solPublisher) {
+  const latest = listResults().find((r) => r.kind === 'run' && r.rows);
+  const out = { mainnet: { network: 'main', nullifier: KNOWN_NULLIFIER, owner: KNOWN_PUBLISHER, electionId: '' }, rows: [] };
+  if (!latest) return out;
+  const res = JSON.parse(readFileSync(join(RESULTS, latest.dir, 'results.json'), 'utf8'));
+  for (const r of res.runs ?? []) {
+    if (!r.electionId || r.error || METHODS[r.method]?.layout !== 'chunked') continue;
+    let names = [];
+    try { names = r.exp <= REAL_MAX_EXP ? realProofs().slice(0, 3).map((p) => p.name.replace(/\.bin$/, '')) : [0, 1, 2].map((i) => syntheticNullifier(i)); } catch { /* proof dir missing */ }
+    out.rows.push({ network: 'dev', exp: r.exp, electionId: r.electionId, owner: r.owner ?? solPublisher ?? '', nullifiers: names, run: latest.dir });
+  }
+  return out;
+}
+
+const proofCache = new Map(); // indexId -> { bytes, name } for "Download proof", last 20
+async function find(p) {
+  const nullifier = String(p.nullifier ?? '').trim();
+  const owner = String(p.owner ?? '').trim();
+  const electionId = String(p.electionId ?? '').trim();
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(nullifier)) throw new Error('nullifier: 1–128 characters of A–Z a–z 0–9 _ -');
+  if (!/^[A-Za-z0-9_-]{43}$/.test(owner)) throw new Error('publisher address: 43 characters (Arweave-style address)');
+  if (electionId && !/^[A-Za-z0-9_.:-]{1,128}$/.test(electionId)) throw new Error('election id: up to 128 characters of A–Z a–z 0–9 _ . : -');
+  const gateways = p.network === 'main' ? MAINNET_READ_GATEWAYS : [GATEWAYS.dev];
+  const base = gateways.includes(p.gateway) ? p.gateway : gateways[0];
+  let payer = null;
+  if (p.pay402) {
+    const cap = Number(p.maxUsdc);
+    if (!(cap > 0 && cap <= 1)) throw new Error('max USDC must be > 0 and ≤ 1');
+    payer = await makePayer({ maxUsdc: cap });
+  }
+  const t0 = now();
+  const ids = await findByReceipt(base, { owner, electionId: electionId || null, nullifier });
+  const t1 = now();
+  const out = { gateway: base, found: ids, findMs: round(t1 - t0, 0) };
+  if (ids.length !== 1) {
+    out.note = ids.length ? 'more than one proof matches: add the election id'
+      : p.network === 'dev' ? 'no proof found. Test-service uploads are never mined, so ar-io.dev only keeps them searchable for a limited time (hours); the files still download by id'
+        : 'no proof found for this receipt';
+    return out;
+  }
+  const pr = await fetchProof(base, ids[0], {}, payer?.fetch);
+  out.downloadMs = round(now() - t1, 0);
+  out.totalMs = round(now() - t0, 0);
+  out.indexId = ids[0];
+  out.size = pr.bytes.length;
+  out.downloadedBytes = pr.downloaded;
+  out.chunks = pr.index.chunkCount;
+  out.sha256 = sha256(pr.bytes);
+  const local = root('uncompressed-ballots', `${nullifier}.bin`);
+  const local2 = existsSync(local) ? local : null;
+  out.matchesLocal = local2 ? pr.bytes.equals(readFileSync(local2)) : null;
+  if (payer) out.paidUsdc = payer.spent();
+  proofCache.set(ids[0], { bytes: pr.bytes, name: `${nullifier}.bin` });
+  if (proofCache.size > 20) proofCache.delete(proofCache.keys().next().value);
+  return out;
+}
+
+// ---------------------------------------------------------------- routes
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
+const plans = new Map(); // token -> { args, at }
+
+async function route(req, res) {
+  const url = new URL(req.url, `http://${req.headers.host}`);
+  const path = url.pathname;
+  const M = req.method;
+
+  if (M === 'GET' && (path === '/' || path === '/app.js' || path === '/style.css')) {
+    const f = join(PUBLIC, path === '/' ? 'index.html' : path.slice(1));
+    return send(res, 200, readFileSync(f), TYPES[extname(f)]);
+  }
+  if (M === 'GET' && path === '/api/events') {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+    res.write(`event: hello\ndata: ${JSON.stringify({ job: jobView(job), log: log.slice(-500) })}\n\n`);
+    sse.add(res);
+    const ping = setInterval(() => res.write(': ping\n\n'), 20_000);
+    req.on('close', () => { clearInterval(ping); sse.delete(res); });
+    return;
+  }
+  if (M === 'GET' && path === '/api/meta') {
+    let publisher = null;
+    try { publisher = publisherOf(solanaAddress(loadSolanaKey())); } catch { /* no key */ }
+    return send(res, 200, {
+      methods: METHODS, runCapExp: RUN_CAP_EXP, gateways: { dev: [GATEWAYS.dev], main: MAINNET_READ_GATEWAYS },
+      evm: evmAddress().address ? true : false, examples: findExamples(publisher),
+    });
+  }
+  if (M === 'GET' && path === '/api/wallets') return send(res, 200, await wallets());
+  if (M === 'GET' && path === '/api/job') {
+    let results = null;
+    if (job?.dir && existsSync(join(RESULTS, job.dir, 'results.json'))) results = JSON.parse(readFileSync(join(RESULTS, job.dir, 'results.json'), 'utf8'));
+    return send(res, 200, { job: jobView(job), results });
+  }
+  if (M === 'GET' && path === '/api/results') return send(res, 200, listResults());
+  let m;
+  if (M === 'GET' && (m = /^\/api\/results\/([^/]+)$/.exec(path))) {
+    if (!DIR_RE.test(m[1]) || !existsSync(join(RESULTS, m[1], 'results.json'))) return bad(res, 'no such run', 404);
+    return send(res, 200, JSON.parse(readFileSync(join(RESULTS, m[1], 'results.json'), 'utf8')));
+  }
+  if (M === 'GET' && (m = /^\/reports\/([^/]+)\/report\.html$/.exec(path))) {
+    const f = join(RESULTS, m[1], 'report.html');
+    if (!DIR_RE.test(m[1]) || !existsSync(f)) return bad(res, 'no such report', 404);
+    return send(res, 200, readFileSync(f), TYPES['.html']);
+  }
+  if (M === 'GET' && (m = /^\/api\/proof\/([A-Za-z0-9_-]{43})$/.exec(path))) {
+    const p = proofCache.get(m[1]);
+    if (!p) return bad(res, 'look the proof up first', 404);
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename="${p.name}"`, 'cache-control': 'no-store' });
+    return res.end(p.bytes);
+  }
+
+  if (M !== 'POST') return bad(res, 'not found', 404);
+  const p = await body(req);
+
+  if (path === '/api/plan') {
+    if (job?.status === 'running') return bad(res, `a ${job.kind} is running; wait or stop it`, 409);
+    const args = runArgs(p);
+    logLine(`$ node src/cli/bench.mjs ${args.join(' ')}   (dry run)`, 'cmd');
+    const { done } = runBench(args);
+    const { code, tags } = await done;
+    if (!tags.plan) return bad(res, tags.error ?? `dry run failed (exit ${code}); see the console`);
+    const tk = token({ args, need: tags.plan.need });
+    plans.set(tk, { args, at: Date.now() });
+    return send(res, 200, { plan: tags.plan, token: tags.plan.error ? null : tk, error: tags.plan.error ?? tags.error ?? null });
+  }
+  if (path === '/api/run') {
+    const args = runArgs(p);
+    const saved = plans.get(String(p.token ?? ''));
+    if (!saved || JSON.stringify(saved.args) !== JSON.stringify(args) || Date.now() - saved.at > 15 * 60_000) return bad(res, 'run the dry run again and confirm its cost (missing, changed or expired confirmation)');
+    plans.delete(p.token);
+    return send(res, 200, { job: jobView(startJob('run', [...args, '--yes'])) });
+  }
+  if (path === '/api/stop') return send(res, 200, { stopped: stopJob() });
+  if (path === '/api/topup/quote') {
+    const sol = Number(p.sol);
+    if (!(sol > 0 && sol <= 5)) return bad(res, 'SOL must be > 0 and ≤ 5');
+    if (job?.status === 'running') return bad(res, `a ${job.kind} is running`, 409);
+    const { done } = runBench(['topup', String(sol)]);
+    const { tags } = await done;
+    if (!tags.quote) return bad(res, tags.error ?? 'quote failed; see the console');
+    const tk = token({ topup: sol });
+    plans.set(tk, { args: ['topup', String(sol)], at: Date.now() });
+    return send(res, 200, { quote: tags.quote, token: tk });
+  }
+  if (path === '/api/topup') {
+    const sol = Number(p.sol);
+    const saved = plans.get(String(p.token ?? ''));
+    if (!saved || saved.args[1] !== String(sol) || Date.now() - saved.at > 15 * 60_000) return bad(res, 'get a fresh quote and confirm it');
+    plans.delete(p.token);
+    return send(res, 200, { job: jobView(startJob('topup', ['topup', String(sol), '--yes'])) });
+  }
+  if (path === '/api/find') return send(res, 200, await find(p));
+  return bad(res, 'not found', 404);
+}
+
+const server = http.createServer(async (req, res) => {
+  // Only this machine, only this page: blocks DNS rebinding and cross-site requests from other tabs.
+  if (!HOSTS.has(req.headers.host ?? '')) return bad(res, 'forbidden host', 403);
+  if (req.headers.origin && !ORIGINS.has(req.headers.origin)) return bad(res, 'forbidden origin', 403);
+  if (req.method === 'POST' && !String(req.headers['content-type'] ?? '').startsWith('application/json')) return bad(res, 'JSON only', 415);
+  try { await route(req, res); } catch (e) {
+    if (!res.headersSent) bad(res, String(e?.message ?? e), e?.code === 409 ? 409 : 400);
+  }
+});
+server.listen(PORT, '127.0.0.1', () => console.log(`Benchmark UI: http://127.0.0.1:${PORT}  (Ctrl+C stops it and any running job)`));

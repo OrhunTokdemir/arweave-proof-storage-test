@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proof Storage Bench</title>
+<script>
+  // Apply the saved theme before paint (Auto follows the system).
+  try { const t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}
+</script>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>Proof storage bench</h1>
+  <nav id="tabs" role="tablist">
+    <button role="tab" data-tab="run" aria-selected="true">Run</button>
+    <button role="tab" data-tab="results">Results</button>
+    <button role="tab" data-tab="wallets">Wallets &amp; credits</button>
+    <button role="tab" data-tab="find">Find a proof</button>
+  </nav>
+  <div id="jobbar" class="jobbar" hidden></div>
+  <label class="theme">Theme
+    <select id="theme"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select>
+  </label>
+</header>
+
+<main>
+  <!-- ============================== RUN ============================== -->
+  <section id="tab-run" class="tab">
+    <h2>Run a benchmark</h2>
+    <p class="hint">Each proof is stored as its own items (≤ 100 KB zstd chunks + an index), tagged with its nullifier. A run uploads 2^min … 2^max proofs, measures upload, “find my proof by receipt” for 32 voters, and a full restore of every proof. Uploads to the Turbo test service are paid with devnet SOL credits.</p>
+    <form id="run-form" class="form">
+      <fieldset>
+        <legend>Methods</legend>
+        <div id="methods"></div>
+      </fieldset>
+      <fieldset>
+        <legend>Sizes</legend>
+        <label>From 2^<input type="number" name="minExp" value="3" min="3" max="16" required></label>
+        <label>to 2^<input type="number" name="maxExp" value="10" min="3" max="16" required></label>
+        <label>Parallel uploads <input type="number" name="concurrency" value="8" min="1" max="16" required></label>
+        <label class="check"><input type="checkbox" name="yesLarge"> Allow sizes above 2^10 (large, costly)</label>
+        <p class="hint" id="size-hint"></p>
+      </fieldset>
+      <fieldset>
+        <legend>Test-gateway download fee (x402)</legend>
+        <p class="hint">ar-io.dev asks for testnet USDC (Base Sepolia, ≈ 0.10 USDC per GB) after ~30 MB of downloads from one IP. Off: those downloads are recorded as “payment required”.</p>
+        <label class="check"><input type="checkbox" name="pay402"> Pay it, up to</label>
+        <label><input type="number" name="maxUsdc" value="0.05" min="0.001" max="5" step="0.001"> USDC per run</label>
+        <p class="hint" id="x402-hint"></p>
+      </fieldset>
+      <div class="actions">
+        <button type="submit" id="btn-plan">Dry run (free)</button>
+        <button type="button" id="btn-start" disabled>Start…</button>
+        <button type="button" id="btn-stop" class="danger" hidden>■ Stop</button>
+      </div>
+    </form>
+    <div id="plan"></div>
+    <div id="live"></div>
+  </section>
+
+  <!-- ============================== RESULTS ============================== -->
+  <section id="tab-results" class="tab" hidden>
+    <h2>Results</h2>
+    <div class="actions">
+      <button type="button" id="btn-refresh-results">Refresh</button>
+      <label class="check"><input type="checkbox" id="only-runs" checked> Only runs (hide predictions and top-ups)</label>
+      <button type="button" id="btn-compare" disabled>Compare the 2 ticked runs</button>
+    </div>
+    <div id="results-list"></div>
+    <div id="result-view"></div>
+  </section>
+
+  <!-- ============================== WALLETS ============================== -->
+  <section id="tab-wallets" class="tab" hidden>
+    <h2>Wallets &amp; credits</h2>
+    <p class="hint">Public addresses and balances only. Keys stay in <code>.env</code> on this computer and never reach this page.</p>
+    <div class="actions"><button type="button" id="btn-refresh-wallets">Refresh</button></div>
+    <div id="wallets"></div>
+    <h3>Top up Turbo test credits with devnet SOL</h3>
+    <form id="topup-form" class="form inline">
+      <label>SOL <input type="number" name="sol" value="0.1" min="0.001" max="5" step="0.001" required></label>
+      <button type="submit">Get quote (free)</button>
+    </form>
+    <div id="topup-quote"></div>
+  </section>
+
+  <!-- ============================== FIND ============================== -->
+  <section id="tab-find" class="tab" hidden>
+    <h2>Find a proof by receipt</h2>
+    <p class="hint">What a voter does after the election: search the gateway by publisher address + election id + nullifier (from the receipt), then download and restore the proof. Checking the proof itself is out of scope.</p>
+    <p class="hint">Test-service (ar-io.dev) uploads are never mined, so they stay searchable only for a limited time after a run; mainnet proofs stay searchable permanently.</p>
+    <div id="find-examples"></div>
+    <form id="find-form" class="form">
+      <fieldset>
+        <label>Network
+          <select name="network"><option value="main">Mainnet (permanent)</option><option value="dev">Turbo test (ar-io.dev)</option></select>
+        </label>
+        <label>Gateway <select name="gateway"></select></label>
+        <label class="wide">Nullifier (receipt) <input name="nullifier" required maxlength="128" autocomplete="off" spellcheck="false"></label>
+        <label class="wide">Election id (optional on mainnet) <input name="electionId" maxlength="128" autocomplete="off" spellcheck="false"></label>
+        <label class="wide">Publisher address <input name="owner" required maxlength="43" autocomplete="off" spellcheck="false"></label>
+        <label class="check"><input type="checkbox" name="pay402"> Pay a test-gateway 402 up to</label>
+        <label><input type="number" name="maxUsdc" value="0.01" min="0.001" max="1" step="0.001"> USDC</label>
+      </fieldset>
+      <div class="actions"><button type="submit">Find and download</button></div>
+    </form>
+    <div id="find-result"></div>
+  </section>
+</main>
+
+<dialog id="confirm">
+  <form method="dialog">
+    <h3 id="confirm-title">Confirm</h3>
+    <div id="confirm-body"></div>
+    <div class="actions">
+      <button value="cancel">Cancel</button>
+      <button value="ok" id="confirm-ok" class="danger">Confirm</button>
+    </div>
+  </form>
+</dialog>
+
+<footer id="console" class="console collapsed">
+  <div class="console-bar">
+    <button type="button" id="console-toggle">▸ Console</button>
+    <input id="console-filter" placeholder="filter…" aria-label="Filter console">
+    <button type="button" id="console-clear">Clear</button>
+  </div>
+  <pre id="console-out" aria-live="polite"></pre>
+</footer>
+<script src="/app.js"></script>
+</body>
+</html>

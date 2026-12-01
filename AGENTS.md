@@ -12,7 +12,10 @@ directly with `node`.
 
 ## Map
 
-- `lib/common.mjs`:
+All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.env` stay at the repo root
+(`src/lib/paths.mjs` resolves them, so scripts work from any folder). npm scripts: `ui`, `bench`, `upload`, ….
+
+- `src/lib/common.mjs`:
   - `MAX_CHUNK_BYTES = 100_000`;
   - `UPLOAD_URL` (mainnet `https://upload.ardrive.io`), `GATEWAY_URL` (env override,
     default `https://arweave.net`);
@@ -20,29 +23,29 @@ directly with `node`.
   - `compress` / `decompress` (Node `zlib` zstd, level 19, checksum on), `sha256`;
   - `split` (fewest equal chunks), `reassemble` (checks chunk, compressed and original hashes;
     throws on any mismatch).
-- `lib/wallet.mjs`: `loadWallet()` returns the JWK from `.env` (vars `KTY N E D P Q DP DQ QI`)
+- `src/lib/wallet.mjs`: `loadWallet()` returns the JWK from `.env` (vars `KTY N E D P Q DP DQ QI`)
   or from `WALLET=<path>`. Errors name missing variables only, never values.
-- `prepare.mjs`: offline; `uncompressed-ballots/*.bin` → `out/<proofId>/{chunk-<i>.bin,index.json}`
+- `src/cli/prepare.mjs`: offline; `uncompressed-ballots/*.bin` → `out/<proofId>/{chunk-<i>.bin,index.json}`
   with a round-trip self-check. It **skips proofs that have `out/<proofId>/upload.json`**, so tx
   records are never wiped.
-- `whoami.mjs`: prints only the wallet's public address.
-- `upload.mjs`: uploads chunks, then the index; tags in README. It refuses a non-mainnet URL,
+- `src/cli/whoami.mjs`: prints only the wallet's public address.
+- `src/cli/upload.mjs`: uploads chunks, then the index; tags in README. It refuses a non-mainnet URL,
   checks `/info` free limits, and stops when an item's `winc !== '0'` unless `--allow-paid`.
   Resumable through `out/<proofId>/upload.json` and the `txId`s in `index.json`.
-- `status.mjs`: `GET {UPLOAD_URL}/tx/<id>/status` for every recorded tx (`CONFIRMED` →
+- `src/cli/status.mjs`: `GET {UPLOAD_URL}/tx/<id>/status` for every recorded tx (`CONFIRMED` →
   `FINALIZED`).
 - `fetch.mjs <indexTx> [outDir=post-processing]`: download, verify, restore; saves
   `index.json`, `chunk-<i>.bin`, `compressed.zst` and `<proofId>.bin`.
-- `lib/batch.mjs`: `packBatch` / `unpackBatch` (`voter-stark-batch/v1`, per-file SHA-256).
-- `sol-devnet.mjs`: Turbo dev service (`developmentTurboConfiguration`), token `solana`, key
+- `src/lib/batch.mjs`: `packBatch` / `unpackBatch` (`voter-stark-batch/v1`, per-file SHA-256).
+- `src/cli/sol-devnet.mjs`: Turbo dev service (`developmentTurboConfiguration`), token `solana`, key
   `SOLANA_PRIVATE_KEY` (base58, Phantom export). It refuses mainnet RPC/upload URLs. Output goes
   to `out-dev/` and `post-processing-dev/`.
 - `ar-l1.mjs`: native L1 txs on arweave.net paid in AR (`quote`, `upload --yes`). Output goes to
   `out-l1/`.
-- `turbo-ar.mjs`: AR → Turbo credits (`quote`, `topup --yes`).
-- `arlocal-test.mjs`: integration test against a local ArLocal (`ARLOCAL_URL`, local hosts only,
+- `src/cli/turbo-ar.mjs`: AR → Turbo credits (`quote`, `topup --yes`).
+- `src/cli/arlocal-test.mjs`: integration test against a local ArLocal (`ARLOCAL_URL`, local hosts only,
   throwaway in-memory key). npm install of `arlocal` is blocked (git dependency); run it with Docker.
-- `bench.mjs` + `lib/bench/`:
+- `src/cli/bench.mjs` + `src/bench/`:
   - `datasets.mjs`: real ≤ 2^7, seeded synthetic from 2^8 (named by 64-hex pseudo-nullifiers);
   - `pricing.mjs`: linear Turbo model from two quotes, signed-item overhead, L1 `/price`;
   - `methods.mjs`:
@@ -50,7 +53,16 @@ directly with `node`.
     - `findByReceipt`, `lookup`, `mainnetLookup`: the voter use case (a GraphQL query by
       owner + `Election-Id` + `Proof-Id` = nullifier, then download);
     - `PaymentRequired`: the ar-io.dev HTTP 402 egress fee is recorded, never paid;
-  - `metrics.mjs`, `report.mjs`.
+  - `metrics.mjs`, `report.mjs`;
+  - `x402.mjs`: opt-in payment of the ar-io.dev download fee (HTTP 402, x402 v1, testnet USDC on
+    Base Sepolia) with `x402-fetch`. It pays only for that network and asset, and only within a
+    per-run USDC cap.
+- `src/ui/server.mjs` + `src/ui/public/`: the local web UI (`npm run ui`, 127.0.0.1:8787).
+  - Endpoints: `/api/meta`, `/api/wallets`, `/api/plan` (a dry run, returns a confirm token),
+    `/api/run` (needs the matching token), `/api/stop`, `/api/topup/quote`, `/api/topup`,
+    `/api/results[/<dir>]`, `/api/find`, `/api/proof/<indexId>`, `/api/events` (SSE console).
+  - Jobs run `src/cli/bench.mjs … --json` as a child process, which prints
+    `@@plan/@@quote/@@dir/@@error` lines. One job at a time.
 
   Every proof must stay a separate set of items (the voter fetches only their own). Default
   methods: `dev-chunked,mainnet-read`. `dev-batch` (format `voter-stark-batch/v2`, all proofs in
@@ -62,7 +74,7 @@ directly with `node`.
 - **NEVER, under any circumstances, look inside `.env`.** Do not open, read, cat, head, grep,
   source, diff, copy, print or summarize it, or any `.env.*`, wallet or key file. That includes
   indirect access (`printenv` after loading it, logging `process.env`) and debugging a missing
-  variable. Learn its layout only from `.env.example`. Only `lib/wallet.mjs` loads it at runtime,
+  variable. Learn its layout only from `.env.example`. Only `src/lib/wallet.mjs` loads it at runtime,
   and scripts may print public addresses only, never values. If a key seems wrong, ask the user
   to check it.
 - **Uploads are public, permanent and cannot be undone.** Ask the user before every run of
@@ -71,6 +83,14 @@ directly with `node`.
   `sol-devnet.mjs topup --yes`, without the user's explicit go-ahead in this conversation.
 - Never run `bench.mjs topup --yes` or `bench.mjs run … --yes` without the user's go-ahead; never add
   `--mainnet --yes-permanent` or `--yes-large` unless the user asks. `predict` and dry runs are free.
+- **x402 payments** need `--pay-402 --max-usdc <cap>` (or the UI toggle), and an
+  `EVM_PRIVATE_KEY` the user put in `.env`. Never pay without the user's go-ahead, and never
+  raise the cap on your own.
+- **The UI must stay local and key-free:**
+  - listen on 127.0.0.1 only;
+  - keep the Host/Origin checks;
+  - never send key material or `.env` values to the page;
+  - never start an upload or top-up without a confirm token from a matching dry run.
 - Do not enable npm git dependencies to install `arlocal`; the block is intentional.
 - **Mainnet only** for `upload.mjs` (the dev service is only for `sol-devnet.mjs`). Do not point `UPLOAD_URL` at the ar.io testnet/sandbox: that data is not
   permanent.
@@ -87,9 +107,9 @@ directly with `node`.
 ## Checking changes
 
 ```bash
-node --check lib/*.mjs *.mjs
-node prepare.mjs                       # offline round-trip (use a fresh outDir to re-prepare an uploaded proof:
-                                       #   node prepare.mjs uncompressed-ballots /tmp/out-test)
-node fetch.mjs <index-tx-id>   # known-good on-chain proof
+for f in src/*/*.mjs src/ui/public/app.js; do node --check "$f"; done
+node src/cli/prepare.mjs                       # offline round-trip (use a fresh outDir to re-prepare an uploaded proof:
+                                       #   node src/cli/prepare.mjs uncompressed-ballots /tmp/out-test)
+node src/cli/fetch.mjs <index-tx-id>   # known-good on-chain proof
 cmp post-processing/<id>/<id>.bin uncompressed-ballots/<id>.bin
 ```

@@ -3,15 +3,27 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "prepare-proofs": "node prepare.mjs",
-    "upload": "node upload.mjs",
-    "status": "node status.mjs",
-    "fetch": "node fetch.mjs"
+    "ui": "node src/ui/server.mjs",
+    "bench": "node src/cli/bench.mjs",
+    "prepare-proofs": "node src/cli/prepare.mjs",
+    "upload": "node src/cli/upload.mjs",
+    "status": "node src/cli/status.mjs",
+    "fetch": "node src/cli/fetch.mjs",
+    "whoami": "node src/cli/whoami.mjs",
+    "sol-devnet": "node src/cli/sol-devnet.mjs",
+    "turbo-ar": "node src/cli/turbo-ar.mjs",
+    "ar-l1": "node src/cli/ar-l1.mjs",
+    "arlocal-test": "node src/cli/arlocal-test.mjs"
   },
   "dependencies": {
     "@ardrive/turbo-sdk": "^2.2.0",
     "@solana/web3.js": "^1.99.0",
     "arweave": "^1.15.7",
-    "bs58": "^5.0.0"
+    "bs58": "^5.0.0",
+    "viem": "2.58.8",
+    "x402-fetch": "1.2.0"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }

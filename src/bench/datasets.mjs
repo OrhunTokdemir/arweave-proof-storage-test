@@ -3,8 +3,8 @@
 // from the seed), generated in memory and never written to disk. Random bytes do not compress,
 // so synthetic rows are ~6% larger after zstd than real proofs would be (conservative).
 import { createCipheriv, createHash } from 'node:crypto';
-import { readProofDir } from '../batch.mjs';
-import { compress } from '../common.mjs';
+import { readProofDir } from '../lib/batch.mjs';
+import { compress } from '../lib/common.mjs';
 
 export const REAL_MAX_EXP = 7;
 export const DEFAULT_PROOF_DIR = '/home/dogan/Desktop/zkp project related/wasm test/plonky3 test/proofs/ballots';

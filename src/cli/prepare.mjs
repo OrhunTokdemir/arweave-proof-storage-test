@@ -1,10 +1,11 @@
 // Offline: compress each proof with zstd-19, split into <=100,000-byte chunks, write index.json.
 import { readdirSync, readFileSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join, basename } from 'node:path';
-import { FORMAT, MAX_CHUNK_BYTES, sha256, compress, split, reassemble } from './lib/common.mjs';
+import { FORMAT, MAX_CHUNK_BYTES, sha256, compress, split, reassemble } from '../lib/common.mjs';
+import { root } from '../lib/paths.mjs';
 
-const inDir = process.argv[2] ?? 'uncompressed-ballots';
-const outDir = process.argv[3] ?? 'out';
+const inDir = process.argv[2] ?? root('uncompressed-ballots');
+const outDir = process.argv[3] ?? root('out');
 
 const files = readdirSync(inDir).filter((f) => f.endsWith('.bin')).sort();
 if (files.length === 0) throw new Error(`no .bin files in ${inDir}`);

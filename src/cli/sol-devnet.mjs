@@ -1,22 +1,23 @@
 // Turbo credits paid with Solana DEVNET SOL, on Turbo's dev service (data is NOT permanent).
 // Usage:
-//   node sol-devnet.mjs whoami
-//   node sol-devnet.mjs topup <SOL> --yes        (devnet SOL -> Turbo dev credits)
-//   node sol-devnet.mjs upload [proofDir]        (one batch data item; > 5 MiB is charged)
-//   node sol-devnet.mjs status <txId>
-//   node sol-devnet.mjs fetch <txId> [proofDir]  (download, verify every proof, byte-compare)
+//   node src/cli/sol-devnet.mjs whoami
+//   node src/cli/sol-devnet.mjs topup <SOL> --yes        (devnet SOL -> Turbo dev credits)
+//   node src/cli/sol-devnet.mjs upload [proofDir]        (one batch data item; > 5 MiB is charged)
+//   node src/cli/sol-devnet.mjs status <txId>
+//   node src/cli/sol-devnet.mjs fetch <txId> [proofDir]  (download, verify every proof, byte-compare)
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { TurboFactory, developmentTurboConfiguration } from '@ardrive/turbo-sdk';
 import { Connection, PublicKey, LAMPORTS_PER_SOL } from '@solana/web3.js';
-import { loadSolanaKey, solanaAddress, solanaRpcUrl } from './lib/wallet.mjs';
-import { readProofDir, packBatch, unpackBatch, BATCH_FORMAT } from './lib/batch.mjs';
-import { APP_NAME, sha256 } from './lib/common.mjs';
+import { loadSolanaKey, solanaAddress, solanaRpcUrl } from '../lib/wallet.mjs';
+import { readProofDir, packBatch, unpackBatch, BATCH_FORMAT } from '../lib/batch.mjs';
+import { APP_NAME, sha256 } from '../lib/common.mjs';
+import { root } from '../lib/paths.mjs';
 
 const UPLOAD = developmentTurboConfiguration.uploadServiceConfig.url; // https://upload.services.ar-io.dev
 const PAYMENT = developmentTurboConfiguration.paymentServiceConfig.url;
 const DEV_GATEWAY = 'https://ar-io.dev';
-const OUT = 'out-dev';
+const OUT = root('out-dev');
 const [cmd, arg, arg2] = process.argv.slice(2);
 const yes = process.argv.includes('--yes');
 
@@ -58,7 +59,7 @@ switch (cmd) {
     break;
   }
   case 'upload': {
-    const dir = arg ?? 'uncompressed-ballots';
+    const dir = arg ?? root('uncompressed-ballots');
     const files = readProofDir(dir);
     const { raw, packed } = packBatch(files);
     const cost = (await turbo.getUploadCosts({ bytes: [packed.length] }))[0].winc;
@@ -93,7 +94,7 @@ switch (cmd) {
     if (!r.ok) throw new Error(`${DEV_GATEWAY}/${arg}: HTTP ${r.status} (may not be available yet)`);
     const packed = Buffer.from(await r.arrayBuffer());
     const files = unpackBatch(packed); // verifies every proof's hash
-    const outDir = join('post-processing-dev', arg);
+    const outDir = join(root('post-processing-dev'), arg);
     mkdirSync(outDir, { recursive: true });
     let same = 0;
     for (const f of files) {
@@ -105,5 +106,5 @@ switch (cmd) {
     break;
   }
   default:
-    console.log('usage: node sol-devnet.mjs whoami | topup <SOL> [--yes] | upload [dir] | status <txId> | fetch <txId> [dir]');
+    console.log('usage: node src/cli/sol-devnet.mjs whoami | topup <SOL> [--yes] | upload [dir] | status <txId> | fetch <txId> [dir]');
 }

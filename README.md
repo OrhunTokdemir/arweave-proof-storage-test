@@ -31,7 +31,7 @@ chmod 600 .env           # the key must not be readable by other users
 **AI agents and tools must never open or read `.env`** (see `AGENTS.md`); its layout is in
 `.env.example`.
 
-Solana RPC (for `sol-devnet.mjs`): leave `SOLANA_RPC_URL` empty to use the public
+Solana RPC (for `src/cli/sol-devnet.mjs` and the bench): leave `SOLANA_RPC_URL` empty to use the public
 `https://api.devnet.solana.com` (rate-limited). For a more reliable endpoint, use a free devnet URL
 from Helius, Alchemy or QuickNode. Those URLs contain an API key, so they go only in `.env`.
 
@@ -41,11 +41,11 @@ Put the proofs (`*.bin`) in `uncompressed-ballots/`, then run:
 
 | Step | Command | What it does |
 |---|---|---|
-| 1 | `node prepare.mjs` | Offline. Compresses each proof (zstd 19), splits it into equal chunks of at most 100,000 B, and writes `out/<proofId>/{chunk-<i>.bin,index.json}`. Checks the round trip before writing. Skips proofs that are already uploaded. |
-| 2 | `node whoami.mjs` | Prints the public address of the wallet in `.env`. Use it to check that the key loads. |
-| 3 | `node upload.mjs` | Uploads the chunks, then the index, to **Arweave mainnet** via Turbo. It stops if any upload is charged (`--allow-paid` overrides). It can be resumed: tx ids are saved after every item in `out/<proofId>/upload.json`. |
-| 4 | `node status.mjs` | Shows Turbo's status for each tx. `FINALIZED` = written to the Arweave chain, permanent. |
-| 5 | `node fetch.mjs <indexTxId> [outDir]` | Downloads the index and chunks (default gateway `https://arweave.net`; override with `GATEWAY_URL`). Checks every hash, joins the chunks, decompresses, and saves each stage to `post-processing/<proofId>/`. |
+| 1 | `node src/cli/prepare.mjs` | Offline. Compresses each proof (zstd 19), splits it into equal chunks of at most 100,000 B, and writes `out/<proofId>/{chunk-<i>.bin,index.json}`. Checks the round trip before writing. Skips proofs that are already uploaded. |
+| 2 | `node src/cli/whoami.mjs` | Prints the public address of the wallet in `.env`. Use it to check that the key loads. |
+| 3 | `node src/cli/upload.mjs` | Uploads the chunks, then the index, to **Arweave mainnet** via Turbo. It stops if any upload is charged (`--allow-paid` overrides). It can be resumed: tx ids are saved after every item in `out/<proofId>/upload.json`. |
+| 4 | `node src/cli/status.mjs` | Shows Turbo's status for each tx. `FINALIZED` = written to the Arweave chain, permanent. |
+| 5 | `node src/cli/fetch.mjs <indexTxId> [outDir]` | Downloads the index and chunks (default gateway `https://arweave.net`; override with `GATEWAY_URL`). Checks every hash, joins the chunks, decompresses, and saves each stage to `post-processing/<proofId>/`. |
 | 6 | `cmp post-processing/<id>/<id>.bin uncompressed-ballots/<id>.bin` | Byte-by-byte integrity check. |
 
 > **Keep your index tx ids.** `out/` is git-ignored, so `upload.json` is not in version control.
@@ -117,7 +117,7 @@ Details, measured prices and ArLocal findings: [`docs/payment-options.md`](docs/
 
 Every command that spends real AR needs `--yes`; without it, it only prints a quote.
 
-## Benchmark (`bench.mjs`)
+## Benchmark (`src/cli/bench.mjs`)
 
 Benchmarks the voter use case over 2^3 … 2^16 proofs. Every proof is stored as its own items:
 ≤ 100 KB zstd chunks plus one index item. Each item is tagged with the proof's nullifier
@@ -149,17 +149,28 @@ generated in memory.
 `dev-batch` packs all proofs into one item. It doesn't fit the use case and isn't run by default,
 but it can be named in `--methods` for comparison.
 
-**Test gateway limit:** `ar-io.dev` answers HTTP 402 (an x402 USDC download fee) after heavy
-downloads from one IP, and for single requests over a few MB. The bench records this as
-"payment required" and never pays it.
+**Test gateway limits:**
+- **Download fee:** `ar-io.dev` answers HTTP 402 (an x402 download fee) after ~30 MB of downloads
+  from one IP, and for single requests over a few MB. The fee is testnet USDC on Base Sepolia,
+  about 0.10 USDC per GB. By default the bench records this as "payment required". To pay it
+  instead:
+  1. Put a fresh testnet-only EVM key in `.env` as `EVM_PRIVATE_KEY`.
+  2. Get free test USDC from https://faucet.circle.com (Base Sepolia). No ETH is needed.
+  3. Add `--pay-402 --max-usdc <cap>`, or use the UI toggle.
+
+  The dry run shows the most it could cost.
+- **Search expiry:** test-service uploads are never mined, so ar-io.dev's GraphQL keeps them
+  searchable only for a limited time (hours). They still download by id. Mainnet proofs stay
+  searchable.
 
 ```bash
-node bench.mjs predict --max-exp 16           # free: exact prices for every method and size
-node bench.mjs topup 0.3 --yes                # devnet SOL -> Turbo dev credits (measured)
-node bench.mjs run --max-exp 10              # dry run: plan + cost (default: dev-chunked,mainnet-read)
-node bench.mjs run --max-exp 10 --yes        # upload + measure
-node bench.mjs run --methods arlocal --yes    # needs ArLocal on :1984 (Docker)
-node bench.mjs status bench-results/<ts>/results.json
+node src/cli/bench.mjs predict --max-exp 16           # free: exact prices for every method and size
+node src/cli/bench.mjs topup 0.3 --yes                # devnet SOL -> Turbo dev credits (measured)
+node src/cli/bench.mjs run --max-exp 10              # dry run: plan + cost (default: dev-chunked,mainnet-read)
+node src/cli/bench.mjs run --max-exp 10 --yes        # upload + measure
+node src/cli/bench.mjs run --max-exp 10 --yes --pay-402 --max-usdc 0.05   # also pay test-gateway download fees
+node src/cli/bench.mjs run --methods arlocal --yes    # needs ArLocal on :1984 (Docker)
+node src/cli/bench.mjs status bench-results/<ts>/results.json
 ```
 
 - **Mainnet uploads** (`mainnet-free`) need `--mainnet --yes-permanent`.
@@ -171,14 +182,34 @@ node bench.mjs status bench-results/<ts>/results.json
 - **Output:** `bench-results/<timestamp>/{results.json,results.csv,report.md,report.html}`
   (git-ignored).
 
+## Web UI (`npm run ui`)
+
+`npm run ui` serves http://127.0.0.1:8787. It has four tabs, all plain tables, plus one console.
+
+| Tab | What it does |
+|---|---|
+| **Run** | Pick methods, sizes and parallel uploads, and optionally the x402 toggle with a USDC cap. The free **Dry run** shows the plan and cost. **Start…** asks you to confirm that cost before anything is uploaded. Live tables and a **Stop** button while it runs. |
+| **Results** | Every past run in `bench-results/` as readable tables (upload, find by receipt, full restore, mainnet), a link to its `report.html`, and a side-by-side comparison of two runs. `#results/<run>` links straight to one. |
+| **Wallets & credits** | Public addresses and balances: devnet SOL, Turbo test credits and free tier, mainnet Turbo credits, Base Sepolia USDC. Also a devnet top-up with a quote and confirmation. |
+| **Find a proof** | Search by nullifier (receipt), election id and publisher address on mainnet or the test gateway, then download the restored proof. Example rows prefill the form. |
+
+**How it stays safe:**
+- The server listens on 127.0.0.1 only and rejects other Host/Origin headers.
+- Keys stay in the server process; the page gets public addresses only.
+- Uploads run the same `bench.mjs` CLI as a child process, only with a confirm token from a
+  matching dry run.
+- Stopping the server stops a running job.
+
 ## Files
 
 | Path | Purpose |
 |---|---|
-| `lib/common.mjs` | Constants (chunk limit, mainnet URL, gateway), zstd, SHA-256, `split`, `reassemble` (verifies every hash) |
-| `lib/wallet.mjs` | Loads the Arweave JWK and the Solana key from `.env` (or `WALLET=<jwk.json>`), never logs key material |
-| `lib/batch.mjs` | `voter-stark-batch/v1`: many proofs in one zstd blob, each with its SHA-256 checked on unpack |
-| `prepare.mjs`, `whoami.mjs`, `upload.mjs`, `status.mjs`, `fetch.mjs` | The steps above |
-| `bench.mjs`, `lib/bench/*` | Benchmark CLI: datasets, pricing model, method adapters, metrics, reports |
+| `src/lib/common.mjs` | Constants (chunk limit, mainnet URL, gateway), zstd, SHA-256, `split`, `reassemble` (verifies every hash) |
+| `src/lib/wallet.mjs` | Loads the Arweave JWK, the Solana key and the optional EVM key from `.env` (or `WALLET=<jwk.json>`), never logs key material |
+| `src/lib/batch.mjs` | `voter-stark-batch/v1`/`v2`: many proofs in one blob, each with its SHA-256 checked on unpack |
+| `src/lib/paths.mjs` | Project root, so scripts work from any folder (data folders and `.env` live at the root) |
+| `src/cli/*.mjs` | `prepare`, `whoami`, `upload`, `status`, `fetch` (the steps above), `sol-devnet`, `ar-l1`, `turbo-ar`, `arlocal-test`, `bench` |
+| `src/bench/*` | Benchmark: datasets, pricing model, methods (write, read, find by receipt), metrics, reports, `x402.mjs` (opt-in fee payment) |
+| `src/ui/` | Web UI: `server.mjs` + `public/` (plain HTML/JS/CSS) |
 | `.env.example` | Layout of the wallet variables |
 | `uncompressed-ballots/`, `out/`, `post-processing/` | Proof data (git-ignored) |

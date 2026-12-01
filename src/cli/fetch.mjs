@@ -1,12 +1,13 @@
 // Download a proof by its index tx id, verify all hashes, and restore the original file.
-// Usage: node fetch.mjs <indexTxId> [outDir]   (GATEWAY_URL env overrides https://arweave.net)
+// Usage: node src/cli/fetch.mjs <indexTxId> [outDir]   (GATEWAY_URL env overrides https://arweave.net)
 // Writes <outDir>/<proofId>/{index.json, chunk-<i>.bin, compressed.zst, <proofId>.bin}.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { GATEWAY_URL, reassemble } from './lib/common.mjs';
+import { GATEWAY_URL, reassemble } from '../lib/common.mjs';
+import { root } from '../lib/paths.mjs';
 
-const [indexTx, outDir = 'post-processing'] = process.argv.slice(2);
-if (!indexTx) throw new Error('usage: node fetch.mjs <indexTxId> [outDir]');
+const [indexTx, outDir = root('post-processing')] = process.argv.slice(2);
+if (!indexTx) throw new Error('usage: node src/cli/fetch.mjs <indexTxId> [outDir]');
 
 async function get(id) {
   const r = await fetch(`${GATEWAY_URL}/${id}`);

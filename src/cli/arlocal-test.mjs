@@ -1,13 +1,14 @@
 // Offline integration test against a running ArLocal node (fake local Arweave; nothing leaves the machine).
 // Start ArLocal first, e.g. `sudo docker run --rm -p 1984:1984 textury/arlocal`, then:
-//   node arlocal-test.mjs            (ARLOCAL_URL overrides http://localhost:1984)
+//   node src/cli/arlocal-test.mjs            (ARLOCAL_URL overrides http://localhost:1984)
 // Uses a throwaway in-memory key and minted test AR. Uploads the prepared chunks + index from out/
 // as L1 transactions, mines, restores byte-for-byte, finds the index by GraphQL tags, and checks
 // that a tampered chunk is rejected.
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import Arweave from 'arweave';
-import { APP_NAME, reassemble } from './lib/common.mjs';
+import { APP_NAME, reassemble } from '../lib/common.mjs';
+import { root } from '../lib/paths.mjs';
 
 const url = new URL(process.env.ARLOCAL_URL ?? 'http://localhost:1984');
 if (!['localhost', '127.0.0.1'].includes(url.hostname)) throw new Error('refusing: ArLocal must be local');
@@ -38,8 +39,8 @@ async function get(id) {
 let failures = 0;
 const check = (ok, msg) => { console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${msg}`); if (!ok) failures++; };
 
-for (const proofId of readdirSync('out').sort()) {
-  const dir = join('out', proofId);
+for (const proofId of readdirSync(root('out')).sort()) {
+  const dir = join(root('out'), proofId);
   if (!existsSync(join(dir, 'index.json'))) continue;
   const index = JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8'));
   console.log(`${proofId.slice(0, 16)}… (${index.chunkCount} chunks)`);
@@ -57,7 +58,7 @@ for (const proofId of readdirSync('out').sort()) {
   // 1. restore by index tx id
   const idx = JSON.parse((await get(indexTx)).toString('utf8'));
   const chunks = await Promise.all(idx.chunks.map((c) => get(c.txId)));
-  const original = readFileSync(join('uncompressed-ballots', `${proofId}.bin`));
+  const original = readFileSync(join(root('uncompressed-ballots'), `${proofId}.bin`));
   check(reassemble(idx, chunks).equals(original), 'restored proof is byte-identical to the original');
 
   // 2. discover the index by tags (GraphQL)

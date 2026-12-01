@@ -3,8 +3,8 @@ import { Readable } from 'node:stream';
 import { createHash } from 'node:crypto';
 import Arweave from 'arweave';
 import { createData, ArweaveSigner, HexSolanaSigner } from '@dha-team/arbundles';
-import { APP_NAME, FORMAT, MAX_CHUNK_BYTES, compress, split, sha256, reassemble } from '../common.mjs';
-import { packBatchV2, parseBatchV2Header, openBatchV2Entry, BATCH_FORMAT_V2 } from '../batch.mjs';
+import { APP_NAME, FORMAT, MAX_CHUNK_BYTES, compress, split, sha256, reassemble } from '../lib/common.mjs';
+import { packBatchV2, parseBatchV2Header, openBatchV2Entry, BATCH_FORMAT_V2 } from '../lib/batch.mjs';
 import { now, pool, retry, retryAfterMs, pollUntil, pct, rate, round } from './metrics.mjs';
 import { MAIN, DEV, l1Price } from './pricing.mjs';
 
@@ -300,9 +300,9 @@ async function httpError(r, what) {
   return e;
 }
 
-async function getBytes(base, id, stats, range) {
+async function getBytes(base, id, stats, range, fetchFn = fetch) {
   return retry(async () => {
-    const r = await fetch(`${base}/${id}`, range ? { headers: { Range: range } } : undefined);
+    const r = await fetchFn(`${base}/${id}`, range ? { headers: { Range: range } } : undefined);
     if (!r.ok) throw await httpError(r, `${base}/${id}`);
     return { status: r.status, buf: Buffer.from(await r.arrayBuffer()) };
   }, stats, { tries: 8 });
@@ -317,7 +317,7 @@ export async function read(methodId, written, originals, ctx, base = GATEWAYS[ME
   const t0 = now();
   if (METHODS[methodId].layout === 'batch') {
     for (const seg of written.restore) {
-      const { buf } = await getBytes(base, seg.batchId, stats);
+      const { buf } = await getBytes(base, seg.batchId, stats, undefined, ctx.fetch);
       downloaded += buf.length;
       const tv = now();
       const { header } = parseBatchV2Header(buf);
@@ -352,8 +352,8 @@ export async function read(methodId, written, originals, ctx, base = GATEWAYS[ME
       const t = now();
       let idx, chunks;
       try {
-        idx = JSON.parse((await getBytes(base, r.indexId, stats)).buf.toString('utf8'));
-        chunks = await Promise.all(idx.chunks.map(async (c) => (await getBytes(base, c.txId, stats)).buf));
+        idx = JSON.parse((await getBytes(base, r.indexId, stats, undefined, ctx.fetch)).buf.toString('utf8'));
+        chunks = await Promise.all(idx.chunks.map(async (c) => (await getBytes(base, c.txId, stats, undefined, ctx.fetch)).buf));
       } catch (e) {
         if (e instanceof PaymentRequired) { paywalled++; return; }
         throw e;
@@ -411,11 +411,11 @@ export async function findByReceipt(base, { owner, electionId, nullifier }, stat
 }
 
 /** Download a proof from its index id and restore it. Returns { bytes, downloaded }. */
-async function fetchProof(base, indexId, stats) {
-  const idxBuf = (await getBytes(base, indexId, stats)).buf;
+export async function fetchProof(base, indexId, stats = {}, fetchFn = fetch) {
+  const idxBuf = (await getBytes(base, indexId, stats, undefined, fetchFn)).buf;
   const idx = JSON.parse(idxBuf.toString('utf8'));
-  const chunks = await Promise.all(idx.chunks.map(async (c) => (await getBytes(base, c.txId, stats)).buf));
-  return { bytes: reassemble(idx, chunks), downloaded: idxBuf.length + chunks.reduce((s, c) => s + c.length, 0) };
+  const chunks = await Promise.all(idx.chunks.map(async (c) => (await getBytes(base, c.txId, stats, undefined, fetchFn)).buf));
+  return { bytes: reassemble(idx, chunks), downloaded: idxBuf.length + chunks.reduce((s, c) => s + c.length, 0), index: idx };
 }
 
 const sample = (arr, k) => {
@@ -428,7 +428,7 @@ const sample = (arr, k) => {
  * Voter lookup benchmark for one written row: how long until GraphQL finds the newest proof, then for a
  * random sample of voters, time to find (GraphQL by nullifier) and to download + restore their own proof.
  */
-export async function lookup(methodId, written, originals, base = GATEWAYS[METHODS[methodId].env === 'main' ? 'main' : METHODS[methodId].env]) {
+export async function lookup(methodId, written, originals, ctx = {}, base = GATEWAYS[METHODS[methodId].env === 'main' ? 'main' : METHODS[methodId].env]) {
   if (METHODS[methodId].layout !== 'chunked' || !written.owner) return {};
   const stats = { retries: 0, throttled: 0 };
   const byName = new Map(originals.map((p) => [p.name, p.bytes]));
@@ -446,7 +446,7 @@ export async function lookup(methodId, written, originals, base = GATEWAYS[METHO
       const t1 = now();
       if (ids.length !== 1 || ids[0] !== r.indexId) continue; // not found, or ambiguous
       out.lookupFound++;
-      const p = await fetchProof(base, ids[0], stats);
+      const p = await fetchProof(base, ids[0], stats, ctx.fetch);
       const t2 = now();
       find.push(t1 - t0); dl.push(t2 - t1); total.push(t2 - t0); bytes.push(p.downloaded);
       if (p.bytes.equals(byName.get(r.name))) out.lookupIdentical++;

@@ -37,6 +37,15 @@ const usdc = (u) => (u == null ? '—' : nf(u, 6));
 const pow = (e) => `2^${e}`;
 const frac = (a, b) => (a == null ? { text: '—' } : { text: `${nf(a)}/${nf(b)}`, cls: a === b ? 'ok' : 'bad', icon: a === b ? '✓ ' : '✗ ' });
 const yesno = (v) => (v == null ? { text: '—' } : v ? { text: '✓ yes', cls: 'ok' } : { text: '✗ no', cls: 'bad' });
+// Wrong-receipt checks: unknown nullifier, wrong election id, wrong publisher must each find nothing.
+const negf = (r) => {
+  const ks = [['negUnknown', 'unknown nullifier'], ['negWrongElection', 'wrong election'], ['negWrongOwner', 'wrong publisher']].filter(([k]) => r[k] != null);
+  if (!ks.length) return { text: '—' };
+  const failed = ks.filter(([k]) => !r[k]).map(([, l]) => l);
+  return failed.length ? { text: `✗ found with ${failed.join(', ')}`, cls: 'bad' } : { text: `✓ ${ks.length}/${ks.length} found nothing`, cls: 'ok' };
+};
+const usd = (x) => (x == null ? '—' : x < 1 ? `$${nf(x, 4)}` : `$${nf(x, 2)}`);
+const hours = (v) => (v == null ? '—' : v < 1 ? `${nf(v * 60)} min` : v < 48 ? `${nf(v, 1)} h` : `${nf(v / 24, 1)} days`);
 const when = (iso) => (iso ? new Date(iso).toLocaleString() : '—');
 
 /** cols: [{ h, v(row) -> string | {text, cls, icon}, l?: left, mono?, note? }] */
@@ -154,7 +163,9 @@ function renderResults(res, dir) {
   out.append(h('p', { class: 'hint' },
     `Started ${when(m.started)} · finished ${m.finished ? when(m.finished) : 'not yet'} · `,
     m.sys ? `${m.sys.cpu}, Node ${m.sys.node} · ` : '',
-    dir ? h('a', { href: `/reports/${dir}/report.html`, target: '_blank', rel: 'noopener' }, 'open report.html') : ''));
+    dir ? h('a', { href: `/reports/${dir}/report.html`, target: '_blank', rel: 'noopener' }, 'open report.html') : '',
+    dir && res.hasReceipts ? h('span', {}, ' · ', h('a', { href: `/reports/${dir}/receipts.csv`, download: '' }, 'download receipts.csv')) : ''));
+  if (m.notes) out.append(h('p', {}, h('strong', {}, 'Run notes: '), m.notes));
   if (m.x402) out.append(h('p', { class: 'hint' }, `x402: paid ${usdc(m.x402.spentUsdc)} USDC in ${m.x402.payments ?? 0} payments (cap ${m.x402.capUsdc} USDC${m.x402.refused ? `, ${m.x402.refused} refused over the cap` : ''}).`));
 
   if (res.lookups?.length) {
@@ -162,7 +173,8 @@ function renderResults(res, dir) {
     out.append(table([
       { h: 'Gateway', v: (r) => r.gateway.replace('https://', ''), l: true }, { h: 'Found', v: (r) => frac(r.found, r.reps) },
       { h: 'Identical', v: (r) => frac(r.identical, r.reps) }, { h: 'First search', v: (r) => secs(r.findColdMs) }, { h: 'Repeat search', v: (r) => secs(r.findWarmMs) },
-      { h: 'First search + download', v: (r) => secs(r.totalColdMs) }, { h: 'Repeat search + download', v: (r) => secs(r.totalWarmMs) }, { h: 'Error', v: (r) => r.error ?? '', note: true },
+      { h: 'First search + download', v: (r) => secs(r.totalColdMs) }, { h: 'Repeat search + download', v: (r) => secs(r.totalWarmMs) },
+      { h: 'Wrong receipt', v: negf, t: 'unknown nullifier, wrong election id and wrong publisher must each find nothing' }, { h: 'Error', v: (r) => r.error ?? '', note: true },
     ], res.lookups));
   }
   const runs = res.runs ?? [];
@@ -187,8 +199,28 @@ function renderResults(res, dir) {
       { h: 'Found', v: (r) => frac(r.lookupFound, r.lookupN) }, { h: 'Identical', v: (r) => frac(r.lookupIdentical, r.lookupN) },
       { h: 'Search (median)', v: (r) => secs(r.findP50) }, { h: 'Download (median)', v: (r) => secs(r.fetchP50) },
       { h: 'Total median', v: (r) => secs(r.lookupP50) }, { h: 'Total worst 5%', v: (r) => secs(r.lookupP95) },
-      { h: 'Downloaded per voter', v: (r) => (r.lookupKB == null ? '—' : `${nf(r.lookupKB, 1)} KB`) }, { h: 'Note', v: (r) => r.lookupError ?? '', note: true },
+      { h: 'Downloaded per voter', v: (r) => (r.lookupKB == null ? '—' : `${nf(r.lookupKB, 1)} KB`) },
+      { h: 'Wrong receipt', v: negf, t: 'unknown nullifier, wrong election id and wrong publisher must each find nothing' }, { h: 'Note', v: (r) => r.lookupError ?? '', note: true },
     ], looked));
+  }
+  if (res.perVoter?.length) {
+    out.append(h('h3', {}, 'Per voter'));
+    out.append(h('p', { class: 'hint' }, 'Mainnet cost = the same items paid on mainnet Turbo at the prices of this run (free tier ignored).'));
+    out.append(table([
+      ...mcol, { h: 'Size', v: (r) => pow(r.exp), l: true }, { h: 'Uploads per voter', v: (r) => nf(r.itemsPerVoter) },
+      { h: 'Data per voter', v: (r) => `${nf(r.wireKBPerVoter, 1)} KB` }, { h: 'Upload time per voter', v: (r) => secs(r.uploadMsPerVoter) },
+      { h: 'Test credits per voter', v: (r) => credits(r.chargedWincPerVoter) }, { h: 'Mainnet USD per voter', v: (r) => usd(r.mainnetUsdPerVoter) },
+      { h: 'Mainnet AR per voter', v: (r) => (r.mainnetArPerVoter == null ? '—' : nf(r.mainnetArPerVoter, 5)) },
+    ], res.perVoter));
+  }
+  if (res.projection?.length) {
+    out.append(h('h3', {}, 'Election-scale projection (extrapolated, not measured)'));
+    out.append(h('p', { class: 'hint' }, `Based on ${res.projection[0].basis}. Upload and restore grow with the voter count; finding one proof by receipt does not.`));
+    out.append(table([
+      { h: 'Voters', v: (r) => nf(r.voters), l: true }, { h: 'Data', v: (r) => `${nf(r.wireGB, 1)} GB` }, { h: 'Mainnet USD', v: (r) => usd(r.mainnetUsd) },
+      { h: 'Mainnet AR', v: (r) => (r.mainnetAr == null ? '—' : nf(r.mainnetAr, 2)) }, { h: 'Upload time', v: (r) => hours(r.uploadHours) },
+      { h: 'Full restore time', v: (r) => hours(r.restoreHours) }, { h: 'Find my proof (median)', v: (r) => secs(r.findP50Ms) },
+    ], res.projection));
   }
   const restored = runs.filter((r) => r.identical != null || r.downloadMs != null);
   if (restored.length) {
@@ -258,7 +290,7 @@ function runParams() {
     methods: $$('input[name="methods"]:checked', f).map((i) => i.value),
     minExp: Number(f.minExp.value), maxExp: Number(f.maxExp.value), concurrency: Number(f.concurrency.value),
     yesLarge: f.yesLarge.checked, permanent: f.permanent?.checked ?? false,
-    pay402: f.pay402.checked, maxUsdc: Number(f.maxUsdc.value),
+    pay402: f.pay402.checked, maxUsdc: Number(f.maxUsdc.value), notes: f.notes.value,
   };
 }
 runForm.addEventListener('input', () => {
@@ -339,6 +371,7 @@ function renderResultsList() {
     { h: 'Sizes', v: (r) => (r.minExp == null ? '—' : `${pow(r.minExp)} … ${pow(r.maxExp)}`) }, { h: 'Rows', v: (r) => nf(r.rows) },
     { h: 'Errors', v: (r) => (r.errors ? { text: nf(r.errors), cls: 'bad' } : '0') },
     { h: 'Status', v: (r) => (r.finished ? { text: '✓ finished', cls: 'ok' } : { text: '● unfinished', cls: 'warn' }) },
+    { h: 'Notes', v: (r) => r.notes ?? '', note: true },
     { h: '', v: (r) => ({ text: h('button', { type: 'button', onclick: (e) => { e.stopPropagation(); openResult(r.dir); } }, 'Open') }) },
   ], rows, { onRow: (r) => openResult(r.dir), selected: (r) => r.dir === openDir }) : h('p', { class: 'hint' }, 'No results yet.'));
 }
@@ -360,11 +393,11 @@ $('#btn-compare').addEventListener('click', async () => {
   const pair = (hd, f) => [{ h: `${hd} (A)`, v: (r) => f(r.a) }, { h: `${hd} (B)`, v: (r) => f(r.b) }];
   openDir = null; renderResultsList();
   $('#result-view').replaceChildren(
-    h('h3', {}, 'Compare'), h('p', { class: 'hint' }, `A = ${a}, B = ${b}`),
+    h('h3', {}, 'Compare'), h('p', { class: 'hint' }, `A = ${a}${A.meta?.notes ? ` (${A.meta.notes})` : ''}, B = ${b}${B.meta?.notes ? ` (${B.meta.notes})` : ''}`),
     table([
       { h: 'Method', v: (r) => r.k.split('|')[0], l: true }, { h: 'Size', v: (r) => pow(r.k.split('|')[1]), l: true },
       ...pair('Upload', (x) => secs(x.uploadMs)), ...pair('Cost', (x) => credits(x.chargedWinc)),
-      ...pair('Find total median', (x) => secs(x.lookupP50)), ...pair('Restore identical', (x) => frac(x.identical, x.n)), ...pair('Restore time', (x) => secs(x.downloadMs)),
+      ...pair('Find total median', (x) => secs(x.lookupP50)), ...pair('Wrong receipt', negf), ...pair('Restore identical', (x) => frac(x.identical, x.n)), ...pair('Restore time', (x) => secs(x.downloadMs)),
     ], rows));
 });
 
@@ -426,6 +459,36 @@ function buildFindExamples() {
   prefill(ex.mainnet);
   findForm.pay402.disabled = !meta.evm;
 }
+// Pick a voter from a run's receipts.csv (what each voter would hold after the election).
+const pickForm = $('#pick-form');
+let pickOffset = 0;
+function buildPicker() {
+  const runs = resultsList.filter((r) => r.receipts);
+  $('#pick-box').hidden = !runs.length;
+  pickForm.run.replaceChildren(...runs.map((r) => h('option', { value: r.dir }, `${when(r.started)} — ${(r.methods ?? []).join(', ')} ${pow(r.minExp)}…${pow(r.maxExp)}`)));
+}
+async function loadReceipts() {
+  const box = $('#pick-result');
+  if (!pickForm.run.value) return;
+  const qs = new URLSearchParams({ offset: pickOffset, limit: 10, q: pickForm.q.value.trim() });
+  if (pickForm.exp.value) qs.set('exp', pickForm.exp.value);
+  try {
+    const r = await api(`/api/results/${pickForm.run.value}/receipts?${qs}`);
+    if (!r.rows.length) { box.replaceChildren(h('p', { class: 'hint' }, r.note ?? 'No receipt matches.')); return; }
+    box.replaceChildren(
+      table([
+        { h: 'Size', v: (x) => pow(x.exp), l: true }, { h: 'Nullifier', v: (x) => `${x.nullifier.slice(0, 20)}…`, mono: true, l: true },
+        { h: 'Election id', v: (x) => x.electionId, mono: true, l: true },
+        { h: '', v: (x) => ({ text: h('button', { type: 'button', onclick: () => prefill({ network: x.gateway.includes('ar-io.dev') ? 'dev' : 'main', electionId: x.electionId, owner: x.publisher }, x.nullifier) }, 'Use') }) },
+      ], r.rows),
+      h('div', { class: 'actions' },
+        h('button', { type: 'button', disabled: pickOffset === 0, onclick: () => { pickOffset = Math.max(0, pickOffset - 10); loadReceipts(); } }, '◂ Previous'),
+        h('span', { class: 'hint' }, `${nf(pickOffset + 1)}–${nf(pickOffset + r.rows.length)} of ${nf(r.total)}`),
+        h('button', { type: 'button', disabled: pickOffset + r.rows.length >= r.total, onclick: () => { pickOffset += 10; loadReceipts(); } }, 'Next ▸')));
+  } catch (ex) { box.replaceChildren(err(ex.message)); }
+}
+pickForm.addEventListener('submit', (e) => { e.preventDefault(); pickOffset = 0; loadReceipts(); });
+
 findForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = findForm;
@@ -453,6 +516,7 @@ findForm.addEventListener('submit', async (e) => {
     buildMethods();
     runForm.dispatchEvent(new Event('input'));
     buildFindExamples();
+    loadResults().then(buildPicker); // in the background: the tab switch below must not wait for it
   } catch (ex) { $('main').prepend(err(`could not load: ${ex.message}`)); }
   // #tab or #results/<run dir> opens that tab (and run) directly.
   const [tab, dir] = location.hash.slice(1).split('/');

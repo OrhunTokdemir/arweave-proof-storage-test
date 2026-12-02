@@ -1,20 +1,20 @@
 // Benchmark every storage method over 2^k proofs. See README "Benchmark".
 //   node src/cli/bench.mjs predict [--min-exp 3] [--max-exp 16] [--concurrency 8]
 //   node src/cli/bench.mjs topup <SOL> [--yes]
-//   node src/cli/bench.mjs run --methods dev-chunked,mainnet-read[,arlocal,dev-batch] [--min-exp 3] [--max-exp 10] [--concurrency 8] [--yes]
+//   node src/cli/bench.mjs run --methods dev-chunked,mainnet-read[,arlocal,dev-batch] [--min-exp 3] [--max-exp 10] [--concurrency 8] [--notes "<text>"] [--yes]
 //   node src/cli/bench.mjs run --methods mainnet-free --mainnet --yes-permanent ...   (permanent, public, opt-in)
 //   node src/cli/bench.mjs report <results.json>
 //   node src/cli/bench.mjs status <results.json>
 // Keys come from .env via lib/wallet.mjs; only public addresses are ever printed.
-import { mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync, appendFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { TurboFactory, developmentTurboConfiguration } from '@ardrive/turbo-sdk';
 import { Connection, PublicKey, LAMPORTS_PER_SOL } from '@solana/web3.js';
 import { loadWallet, loadSolanaKey, solanaAddress, solanaRpcUrl } from '../lib/wallet.mjs';
-import { compress } from '../lib/common.mjs';
+import { compress, cleanNotes } from '../lib/common.mjs';
 import { dataset, datasetSizes, isSynthetic } from '../bench/datasets.mjs';
 import { pricingSnapshot, itemOverhead, MAIN, DEV } from '../bench/pricing.mjs';
-import { METHODS, SAMPLE_TAGS, DEFAULT_SPEED, predict, write, read, lookup, availability, confirmed, mainnetRead, mainnetLookup, GATEWAYS } from '../bench/methods.mjs';
+import { METHODS, SAMPLE_TAGS, DEFAULT_SPEED, predict, write, read, lookup, availability, confirmed, mainnetRead, mainnetLookup, GATEWAYS, proofIdOf } from '../bench/methods.mjs';
 import { now, rssSampler, sysInfo, mb, rate, round, pct, pollUntil, retry } from '../bench/metrics.mjs';
 import { makePayer, evmAddress } from '../bench/x402.mjs';
 import { writeReports, printTable, PREDICT_COLS, RUN_COLS, READ_COLS, LOOKUP_COLS, MAINNET_LOOKUP_COLS } from '../bench/report.mjs';
@@ -23,7 +23,12 @@ import { root } from '../lib/paths.mjs';
 const argv = process.argv.slice(2);
 const cmd = argv[0];
 const flag = (name) => argv.includes(`--${name}`);
-const opt = (name, def) => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : def; };
+const opt = (name, def) => {
+  const eq = argv.find((a) => a.startsWith(`--${name}=`)); // --name=value: one argv element (the UI passes notes this way)
+  if (eq) return eq.slice(name.length + 3);
+  const i = argv.indexOf(`--${name}`);
+  return i >= 0 ? argv[i + 1] : def;
+};
 const minExp = Number(opt('min-exp', 3));
 const concurrency = Number(opt('concurrency', 8));
 const RESULTS_DIR = root('bench-results');
@@ -36,6 +41,7 @@ const RUN_CAP_EXP = 10;
 const DEFAULT_METHODS = 'dev-chunked,mainnet-read'; // one separate item set per proof: the voter use case
 // Upload concurrency for n proofs: fewer parallel requests on big runs so the dev service does not rate-limit (429).
 const concurrencyFor = (n) => (n >= 1024 ? Math.min(concurrency, 4) : concurrency);
+const RECEIPTS_HEADER = 'method,exp,electionId,nullifier,publisher,indexTxId,gateway\n';
 
 // ---------------------------------------------------------------- clients (keys never printed)
 function clients() {
@@ -247,6 +253,8 @@ async function cmdRun() {
   res.meta.overhead = overhead;
   res.meta.addresses = { solana: c.solanaAddress ?? null, evm: payer?.address ?? null };
   if (payer) res.meta.x402 = { capUsdc: maxUsdc, spentUsdc: 0, payments: 0 };
+  const notes = cleanNotes(opt('notes', '')); // free text typed by the user (device, network); nothing is detected
+  if (notes) res.meta.notes = notes;
   save();
 
   if (ids.includes('mainnet-read')) {
@@ -291,6 +299,14 @@ async function cmdRun() {
           itemP50: round(pct(w.lat, 50), 0), itemP95: round(pct(w.lat, 95), 0), itemMax: round(Math.max(...w.lat), 0),
           retries: w.stats.retries, throttled: w.stats.throttled, chargedWinc: w.winc, sampleIds: w.sampleIds, owner: w.owner ?? null,
         });
+        // What each voter would hold: one receipt line per proof (appended per row, so big runs stream to disk).
+        if (m.layout === 'chunked' && w.restore?.[0]?.indexId) {
+          const f = join(dir, 'receipts.csv');
+          if (!existsSync(f)) writeFileSync(f, RECEIPTS_HEADER);
+          const gw = GATEWAYS[m.env === 'main' ? 'main' : m.env] ?? '';
+          appendFileSync(f, w.restore.map((r) => [id, exp, electionId, proofIdOf(r.name), w.owner ?? '', r.indexId, gw].join(',')).join('\n') + '\n');
+          row.receipts = w.restore.length;
+        }
         Object.assign(row, await availability(id, w.sampleIds));
         Object.assign(row, await confirmed(id, w.sampleIds[1]));
         const after = await balances(c, m.env);

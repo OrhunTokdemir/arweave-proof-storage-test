@@ -50,6 +50,11 @@
         <label><input type="number" name="maxUsdc" value="0.05" min="0.001" max="5" step="0.001"> USDC per run</label>
         <p class="hint" id="x402-hint"></p>
       </fieldset>
+      <fieldset>
+        <legend>Run notes (optional)</legend>
+        <label class="wide">Device, network, anything worth remembering. Typed by you; nothing is detected automatically.
+          <textarea name="notes" rows="2" maxlength="500" spellcheck="false"></textarea></label>
+      </fieldset>
       <div class="actions">
         <button type="submit" id="btn-plan">Dry run (free)</button>
         <button type="button" id="btn-start" disabled>Start…</button>
@@ -92,6 +97,16 @@
     <p class="hint">What a voter does after the election: search the gateway by publisher address + election id + nullifier (from the receipt), then download and restore the proof. Checking the proof itself is out of scope.</p>
     <p class="hint">Test-service (ar-io.dev) uploads are never mined, so they stay searchable only for a limited time after a run; mainnet proofs stay searchable permanently.</p>
     <div id="find-examples"></div>
+    <div id="pick-box" hidden>
+      <h3>Pick a voter from a run (receipts.csv)</h3>
+      <form id="pick-form" class="form inline">
+        <label>Run <select name="run"></select></label>
+        <label>Size 2^<input type="number" name="exp" min="3" max="16" placeholder="all"></label>
+        <label>Nullifier starts with <input name="q" maxlength="64" autocomplete="off" spellcheck="false"></label>
+        <button type="submit">Show receipts</button>
+      </form>
+      <div id="pick-result"></div>
+    </div>
     <form id="find-form" class="form">
       <fieldset>
         <label>Network

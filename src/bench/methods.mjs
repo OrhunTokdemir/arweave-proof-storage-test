@@ -59,7 +59,7 @@ function buildIndex(proofId, original, compressed, chunks, ids) {
     chunks: chunks.map((c, i) => ({ index: i, size: c.length, sha256: sha256(c), txId: ids[i] })),
   };
 }
-const proofIdOf = (name) => name.replace(/\.bin$/, '');
+export const proofIdOf = (name) => name.replace(/\.bin$/, '');
 /** Arweave-style owner address of a signed data item (what GraphQL `owners` filters on). */
 const ownerAddress = (d) => createHash('sha256').update(d.rawOwner).digest('base64url');
 
@@ -418,6 +418,24 @@ export async function fetchProof(base, indexId, stats = {}, fetchFn = fetch) {
   return { bytes: reassemble(idx, chunks), downloaded: idxBuf.length + chunks.reduce((s, c) => s + c.length, 0), index: idx };
 }
 
+/**
+ * Wrong-receipt checks: each query must find nothing. An unknown nullifier, the wrong election id and the wrong
+ * publisher (a random address) — so one voter cannot pull up another voter's proof, and items planted by any
+ * other wallet under the same tags are never returned. Returns { negUnknown, negWrongElection, negWrongOwner, negOk }.
+ */
+export async function wrongReceiptChecks(base, { owner, electionId, nullifier }, stats = {}) {
+  const randomHex = createHash('sha256').update(String(Math.random()) + now()).digest('hex');
+  const randomOwner = createHash('sha256').update(randomHex).digest('base64url');
+  const none = async (q) => (await findByReceipt(base, q, stats)).length === 0;
+  const out = {
+    negUnknown: await none({ owner, electionId, nullifier: randomHex }),
+    negWrongElection: await none({ owner, electionId: `${electionId ?? 'election'}-wrong`, nullifier }),
+    negWrongOwner: await none({ owner: randomOwner, electionId, nullifier }),
+  };
+  out.negOk = out.negUnknown && out.negWrongElection && out.negWrongOwner;
+  return out;
+}
+
 const sample = (arr, k) => {
   const a = [...arr];
   for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
@@ -438,7 +456,8 @@ export async function lookup(methodId, written, originals, ctx = {}, base = GATE
   const out = { lookupN: 0, lookupFound: 0, lookupIdentical: 0, gqlIndexedMs: indexed.ok ? round(now() - written.doneAt, 0) : null, lookupPaywalled: 0, lookupError: null };
   if (!indexed.ok) { out.lookupError = 'GraphQL did not index the newest proof within 600 s'; return out; }
   const find = [], dl = [], total = [], bytes = [];
-  for (const r of sample(written.restore, LOOKUP_SAMPLE)) {
+  const picked = sample(written.restore, LOOKUP_SAMPLE);
+  for (const r of picked) {
     out.lookupN++;
     try {
       const t0 = now();
@@ -456,8 +475,10 @@ export async function lookup(methodId, written, originals, ctx = {}, base = GATE
     }
   }
   if (out.lookupPaywalled) out.lookupError ??= `${out.lookupPaywalled}/${out.lookupN}: ${PAYMENT_REQUIRED_MSG}`;
+  let neg = {};
+  try { neg = await wrongReceiptChecks(base, who(picked[0]), stats); } catch (e) { out.lookupError ??= `wrong-receipt checks: ${String(e.message ?? e).slice(0, 160)}`; }
   return {
-    ...out,
+    ...out, ...neg,
     findP50: round(pct(find, 50), 0), findP95: round(pct(find, 95), 0),
     fetchP50: round(pct(dl, 50), 0), fetchP95: round(pct(dl, 95), 0),
     lookupP50: round(pct(total, 50), 0), lookupP95: round(pct(total, 95), 0),
@@ -484,8 +505,10 @@ export async function mainnetLookup(localFile, reps = 3) {
         if (!localFile || p.bytes.equals(localFile)) identical++;
       } catch (e) { err = String(e.message ?? e).slice(0, 200); }
     }
+    let neg = {};
+    try { neg = await wrongReceiptChecks(base, { owner: KNOWN_PUBLISHER, nullifier: KNOWN_NULLIFIER }); } catch (e) { err ??= `wrong-receipt checks: ${String(e.message ?? e).slice(0, 160)}`; }
     rows.push({
-      gateway: base, reps, found, identical,
+      gateway: base, reps, found, identical, ...neg,
       findColdMs: find.length ? round(find[0], 0) : null, findWarmMs: find.length > 1 ? round(pct(find.slice(1), 50), 0) : null,
       totalColdMs: total.length ? round(total[0], 0) : null, totalWarmMs: total.length > 1 ? round(pct(total.slice(1), 50), 0) : null,
       error: err,

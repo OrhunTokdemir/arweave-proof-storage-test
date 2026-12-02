@@ -1,5 +1,7 @@
 # Payment options for storing proofs on Arweave
 
+How to run each option is in the [user guide](USER_GUIDE.md#6-command-line-reference).
+
 Measured 2026-11-30 with one 122,410 B ballot proof (115,605 B after zstd-19) and Turbo SDK 2.2.0.
 
 ## Comparison

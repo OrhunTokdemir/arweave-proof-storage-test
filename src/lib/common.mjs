@@ -43,3 +43,6 @@ export function reassemble(index, chunkBufs) {
     throw new Error('original hash mismatch');
   return original;
 }
+
+/** Run notes the user types (device, network): control characters become spaces, at most 500 characters. */
+export const cleanNotes = (s) => String(s ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 500);

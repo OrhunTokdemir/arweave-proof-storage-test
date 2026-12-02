@@ -1,14 +1,15 @@
 # AGENTS.md
 
-Context for AI coding agents. Read `README.md` for the full picture.
+Context for AI coding agents. Read `README.md` for the overview and `docs/USER_GUIDE.md` for
+every command, flag and metric.
 
 ## What this is
 
 A small Node.js (ESM, Node ≥ 24) tool that stores zk-STARK ballot proofs (from the Plonky3
 voter-stark project, `VSTK` files of ~100–130 KB) **permanently on Arweave**. It uses ArDrive
 Turbo's free tier: zstd-19 compression, chunks of at most 100,000 B, and one JSON index tx per
-proof, which is the proof's handle. There are no tests and no build step; the scripts are run
-directly with `node`.
+proof, which is the proof's handle. There is no build step; the scripts are run directly with
+`node`. Offline tests: `npm test` (`src/test/*.test.mjs`, `node:test`).
 
 ## Map
 
@@ -22,7 +23,8 @@ All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.e
   - `FORMAT = 'voter-stark-chunks/v1'`, `APP_NAME`;
   - `compress` / `decompress` (Node `zlib` zstd, level 19, checksum on), `sha256`;
   - `split` (fewest equal chunks), `reassemble` (checks chunk, compressed and original hashes;
-    throws on any mismatch).
+    throws on any mismatch);
+  - `cleanNotes` (run notes: control characters stripped, ≤ 500 characters).
 - `src/lib/wallet.mjs`: `loadWallet()` returns the JWK from `.env` (vars `KTY N E D P Q DP DQ QI`)
   or from `WALLET=<path>`. Errors name missing variables only, never values.
 - `src/cli/prepare.mjs`: offline; `uncompressed-ballots/*.bin` → `out/<proofId>/{chunk-<i>.bin,index.json}`
@@ -52,15 +54,26 @@ All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.e
     - `predict`, `write`, `read`, `availability`, `confirmed`, `mainnetRead`;
     - `findByReceipt`, `lookup`, `mainnetLookup`: the voter use case (a GraphQL query by
       owner + `Election-Id` + `Proof-Id` = nullifier, then download);
-    - `PaymentRequired`: the ar-io.dev HTTP 402 egress fee is recorded, never paid;
-  - `metrics.mjs`, `report.mjs`;
+    - `wrongReceiptChecks`: unknown nullifier, wrong election id and wrong (random) owner must each
+      return nothing (`negUnknown`, `negWrongElection`, `negWrongOwner`, `negOk`); run by both lookups;
+    - `PaymentRequired`: the ar-io.dev HTTP 402 egress fee is recorded unless x402 payment is on;
+  - `metrics.mjs`;
+  - `report.mjs`: tables for `report.md/html` and `results.csv`; `perVoter(res)` and
+    `projection(res)` (10k/100k/1M voters) are derived from `res.runs` + `res.pricing.main`, so
+    `bench report <results.json>` adds them to old runs. Booleans render as ✓/✗; HTML is escaped;
   - `x402.mjs`: opt-in payment of the ar-io.dev download fee (HTTP 402, x402 v1, testnet USDC on
     Base Sepolia) with `x402-fetch`. It pays only for that network and asset, and only within a
     per-run USDC cap.
-- `src/ui/server.mjs` + `src/ui/public/`: the local web UI (`npm run ui`, 127.0.0.1:8787).
+- `bench run` also writes `receipts.csv` per run (`method,exp,electionId,nullifier,publisher,indexTxId,gateway`,
+  appended per row) and stores `--notes` / `--notes=<text>` in `meta.notes`. Options accept `--name=value`.
+- `src/ui/args.mjs`: `runArgs` validates the Run tab and builds CLI args; notes travel as one
+  `--notes=<text>` element so they can never act as a flag. Tested in `src/test/bench.test.mjs`.
+- `src/ui/server.mjs` + `src/ui/public/`: the local web UI (`npm run ui`, 127.0.0.1:8787; `UI_PORT` overrides).
   - Endpoints: `/api/meta`, `/api/wallets`, `/api/plan` (a dry run, returns a confirm token),
     `/api/run` (needs the matching token), `/api/stop`, `/api/topup/quote`, `/api/topup`,
-    `/api/results[/<dir>]`, `/api/find`, `/api/proof/<indexId>`, `/api/events` (SSE console).
+    `/api/results[/<dir>]` (adds `perVoter`, `projection`, `hasReceipts`),
+    `/api/results/<dir>/receipts?offset&limit&q&exp` (paged, streamed), `/reports/<dir>/{report.html,receipts.csv}`,
+    `/api/find`, `/api/proof/<indexId>`, `/api/events` (SSE console).
   - Jobs run `src/cli/bench.mjs … --json` as a child process, which prints
     `@@plan/@@quote/@@dir/@@error` lines. One job at a time.
 
@@ -68,6 +81,9 @@ All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.e
   methods: `dev-chunked,mainnet-read`. `dev-batch` (format `voter-stark-batch/v2`, all proofs in
   one item) runs only by name, for comparison. Each bench row uses its own `Election-Id`.
 - `docs/payment-options.md`: prices, the comparison, and the ArLocal report.
+- `docs/USER_GUIDE.md`: the user guide. Keep it in sync when commands, flags, UI controls or
+  metric columns change (section 6 = CLI, section 7 = metrics).
+- `tools/` (git-ignored): local helper scripts for edits and checks; not part of the tool.
 
 ## Rules
 
@@ -107,6 +123,7 @@ All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.e
 ## Checking changes
 
 ```bash
+npm test                                       # offline: format, tamper, prediction, projection, UI args
 for f in src/*/*.mjs src/ui/public/app.js; do node --check "$f"; done
 node src/cli/prepare.mjs                       # offline round-trip (use a fresh outDir to re-prepare an uploaded proof:
                                        #   node src/cli/prepare.mjs uncompressed-ballots /tmp/out-test)

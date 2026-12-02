@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "ui": "node src/ui/server.mjs",
+    "test": "node --test src/test/*.test.mjs",
     "bench": "node src/cli/bench.mjs",
     "prepare-proofs": "node src/cli/prepare.mjs",
     "upload": "node src/cli/upload.mjs",

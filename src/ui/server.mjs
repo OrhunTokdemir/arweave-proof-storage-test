@@ -5,7 +5,8 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, createReadStream } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { join, extname } from 'node:path';
 import bs58 from 'bs58';
 import Arweave from 'arweave';
@@ -19,6 +20,8 @@ import { METHODS, GATEWAYS, MAINNET_READ_GATEWAYS, KNOWN_NULLIFIER, KNOWN_PUBLIS
 import { realProofs, syntheticNullifier, REAL_MAX_EXP } from '../bench/datasets.mjs';
 import { retry, now, round } from '../bench/metrics.mjs';
 import { evmAddress, usdcBalance, makePayer } from '../bench/x402.mjs';
+import { perVoter, projection } from '../bench/report.mjs';
+import { runArgs, RUN_CAP_EXP } from './args.mjs';
 
 const PORT = Number(process.env.UI_PORT ?? 8787);
 const HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
@@ -26,7 +29,6 @@ const ORIGINS = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`]
 const PUBLIC = root('src/ui/public');
 const RESULTS = root('bench-results');
 const BENCH = root('src/cli/bench.mjs');
-const RUN_CAP_EXP = 10;
 const SECRET = randomBytes(32); // signs confirm tokens; new on every server start
 
 // ---------------------------------------------------------------- helpers
@@ -117,26 +119,6 @@ function stopJob() {
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { stopJob(); setTimeout(() => process.exit(0), 300); });
 process.on('exit', () => job?.child?.kill('SIGKILL'));
 
-// ---------------------------------------------------------------- run parameters (validated, then turned into CLI args)
-function runArgs(p) {
-  const known = new Set([...Object.keys(METHODS), 'mainnet-read']);
-  const methods = (Array.isArray(p.methods) ? p.methods : []).filter((m) => known.has(m));
-  if (!methods.length) throw new Error('pick at least one method');
-  for (const m of methods) if (METHODS[m] && !METHODS[m].runnable) throw new Error(`${m} is predict-only`);
-  const minExp = Number(p.minExp), maxExp = Number(p.maxExp), conc = Number(p.concurrency ?? 8);
-  if (!(Number.isInteger(minExp) && Number.isInteger(maxExp) && minExp >= 3 && maxExp <= 16 && minExp <= maxExp)) throw new Error('sizes must be 2^3 … 2^16, min ≤ max');
-  if (!(Number.isInteger(conc) && conc >= 1 && conc <= 16)) throw new Error('parallel uploads must be 1 … 16');
-  const args = ['run', '--methods', methods.join(','), '--min-exp', String(minExp), '--max-exp', String(maxExp), '--concurrency', String(conc)];
-  if (maxExp > RUN_CAP_EXP) { if (!p.yesLarge) throw new Error(`sizes above 2^${RUN_CAP_EXP} need the "large run" tick`); args.push('--yes-large'); }
-  if (methods.some((m) => METHODS[m]?.optIn)) { if (!p.permanent) throw new Error('mainnet uploads are permanent and public: tick "permanent"'); args.push('--mainnet', '--yes-permanent'); }
-  if (p.pay402) {
-    const cap = Number(p.maxUsdc);
-    if (!(cap > 0 && cap <= 5)) throw new Error('max USDC must be > 0 and ≤ 5');
-    args.push('--pay-402', '--max-usdc', String(cap));
-  }
-  return args;
-}
-
 // ---------------------------------------------------------------- data for the tabs
 async function wallets() {
   const R = (fn) => retry(fn, {}, { tries: 4 });
@@ -179,6 +161,7 @@ function listResults() {
         dir: d, kind, started: r.meta?.started, finished: r.meta?.finished ?? null, command: r.meta?.command,
         rows: r.runs?.length ?? 0, minExp: exps.length ? Math.min(...exps) : null, maxExp: exps.length ? Math.max(...exps) : null,
         errors: (r.runs ?? []).filter((x) => x.error).length, methods: [...new Set((r.runs ?? []).map((x) => x.method))],
+        notes: r.meta?.notes ?? null, receipts: existsSync(join(RESULTS, d, 'receipts.csv')),
       };
     } catch { return { dir: d, kind: 'unreadable' }; }
   });
@@ -197,6 +180,28 @@ function findExamples(solPublisher) {
     out.rows.push({ network: 'dev', exp: r.exp, electionId: r.electionId, owner: r.owner ?? solPublisher ?? '', nullifiers: names, run: latest.dir });
   }
   return out;
+}
+
+/** Page through a run's receipts.csv (streamed, so 2^16 lines are fine). q = nullifier prefix, exp = one size. */
+async function receipts(dir, qs) {
+  const f = join(RESULTS, dir, 'receipts.csv');
+  if (!existsSync(f)) return { total: 0, rows: [], note: 'this run has no receipts file (runs before 2026-12-02 did not write one)' };
+  const offset = Math.max(0, Number(qs.get('offset')) || 0), limit = Math.min(200, Math.max(1, Number(qs.get('limit')) || 50));
+  const q = String(qs.get('q') ?? '').toLowerCase().replace(/[^0-9a-z_-]/g, '');
+  const exp = qs.get('exp') ? Number(qs.get('exp')) : null;
+  const rows = [];
+  let total = 0, header = null;
+  for await (const line of createInterface({ input: createReadStream(f), crlfDelay: Infinity })) {
+    if (!line) continue;
+    const cells = line.split(',');
+    if (!header) { header = cells; continue; }
+    const r = Object.fromEntries(header.map((h, i) => [h, cells[i]]));
+    if (q && !r.nullifier.toLowerCase().startsWith(q)) continue;
+    if (exp != null && Number(r.exp) !== exp) continue;
+    if (total >= offset && rows.length < limit) rows.push({ ...r, exp: Number(r.exp) });
+    total++;
+  }
+  return { total, offset, rows };
 }
 
 const proofCache = new Map(); // indexId -> { bytes, name } for "Download proof", last 20
@@ -281,7 +286,19 @@ async function route(req, res) {
   let m;
   if (M === 'GET' && (m = /^\/api\/results\/([^/]+)$/.exec(path))) {
     if (!DIR_RE.test(m[1]) || !existsSync(join(RESULTS, m[1], 'results.json'))) return bad(res, 'no such run', 404);
-    return send(res, 200, JSON.parse(readFileSync(join(RESULTS, m[1], 'results.json'), 'utf8')));
+    const r = JSON.parse(readFileSync(join(RESULTS, m[1], 'results.json'), 'utf8'));
+    // Derived tables (also in report.md): computed here so older runs get them too.
+    return send(res, 200, { ...r, perVoter: perVoter(r), projection: projection(r), hasReceipts: existsSync(join(RESULTS, m[1], 'receipts.csv')) });
+  }
+  if (M === 'GET' && (m = /^\/api\/results\/([^/]+)\/receipts$/.exec(path))) {
+    if (!DIR_RE.test(m[1])) return bad(res, 'no such run', 404);
+    return send(res, 200, await receipts(m[1], url.searchParams));
+  }
+  if (M === 'GET' && (m = /^\/reports\/([^/]+)\/receipts\.csv$/.exec(path))) {
+    const f = join(RESULTS, m[1], 'receipts.csv');
+    if (!DIR_RE.test(m[1]) || !existsSync(f)) return bad(res, 'this run has no receipts file', 404);
+    res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="receipts-${m[1]}.csv"`, 'cache-control': 'no-store' });
+    return createReadStream(f).pipe(res);
   }
   if (M === 'GET' && (m = /^\/reports\/([^/]+)\/report\.html$/.exec(path))) {
     const f = join(RESULTS, m[1], 'report.html');

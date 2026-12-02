@@ -46,7 +46,8 @@ nav button[aria-selected="true"] { background: var(--accent); color: var(--accen
 .form label.wide input { flex: 1; min-width: 0; font-family: ui-monospace, monospace; }
 .form .hint { flex: 1 1 100%; margin: 0; }
 .form.inline { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-input, select { font: inherit; color: var(--fg); background: var(--field); border: 1px solid var(--line); padding: 3px 6px; }
+.form label.wide textarea { flex: 1; min-width: 0; resize: vertical; }
+input, select, textarea { font: inherit; color: var(--fg); background: var(--field); border: 1px solid var(--line); padding: 3px 6px; }
 input[type="number"] { width: 6.5em; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 12px; }
 button { font: inherit; padding: 5px 12px; border: 1px solid var(--line); background: var(--head); color: var(--fg); cursor: pointer; }

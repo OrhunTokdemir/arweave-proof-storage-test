@@ -41,3 +41,6 @@ out-dev/
 out-l1/
 post-processing-dev/
 bench-results/
+
+# ---- Local helper scripts (edits/checks run during development) ----
+tools/

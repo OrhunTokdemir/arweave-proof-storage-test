@@ -5,6 +5,7 @@ import { cleanNotes } from '../lib/common.mjs';
 
 export const RUN_CAP_EXP = 10;
 export const NOTES_MAX = 500;
+export const AR_CAP_MAX = 1; // the UI never lets one run spend more than 1 AR
 
 export function runArgs(p) {
   const known = new Set([...Object.keys(METHODS), 'mainnet-read']);
@@ -21,6 +22,13 @@ export function runArgs(p) {
     const cap = Number(p.maxUsdc);
     if (!(cap > 0 && cap <= 5)) throw new Error('max USDC must be > 0 and ≤ 5');
     args.push('--pay-402', '--max-usdc', String(cap));
+  }
+  if (p.payAr) {
+    // Real AR from the Arweave wallet buys mainnet credits: only with mainnet uploads (which need the permanent tick above).
+    if (!methods.some((m) => METHODS[m]?.env === 'main')) throw new Error('paying with AR only applies to mainnet uploads (mainnet-free)');
+    const cap = Number(p.maxAr);
+    if (!(cap > 0 && cap <= AR_CAP_MAX)) throw new Error(`max AR must be > 0 and ≤ ${AR_CAP_MAX}`);
+    args.push('--pay-ar', '--max-ar', String(cap));
   }
   if (p.notes != null && p.notes !== '') {
     if (typeof p.notes !== 'string' || p.notes.length > NOTES_MAX) throw new Error(`run notes: text of at most ${NOTES_MAX} characters`);

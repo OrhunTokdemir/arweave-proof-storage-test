@@ -45,6 +45,11 @@ All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.e
 - `ar-l1.mjs`: native L1 txs on arweave.net paid in AR (`quote`, `upload --yes`). Output goes to
   `out-l1/`.
 - `src/cli/turbo-ar.mjs`: AR → Turbo credits (`quote`, `topup --yes`).
+- `src/lib/arpay.mjs`: paying mainnet Turbo credits with real AR from the Arweave key.
+  `makeArPayer({ turbo, maxAr, walletWinston })` → `ensure(wincNeeded, reason)` (tops up the shortfall
+  × 1.1, refuses above the cap or when the wallet lacks top-up + 2× fee, then polls until credited;
+  concurrent callers share one top-up), `buy(ar)`, `spentAr()`, `topups()`. Used by `bench --pay-ar`,
+  `bench topup-ar` and `upload --pay-ar`. Tested offline in `src/test/arpay.test.mjs`.
 - `src/cli/arlocal-test.mjs`: integration test against a local ArLocal (`ARLOCAL_URL`, local hosts only,
   throwaway in-memory key). npm install of `arlocal` is blocked (git dependency); run it with Docker.
 - `src/cli/bench.mjs` + `src/bench/`:
@@ -57,7 +62,15 @@ All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.e
     - `wrongReceiptChecks`: unknown nullifier, wrong election id and wrong (random) owner must each
       return nothing (`negUnknown`, `negWrongElection`, `negWrongOwner`, `negOk`); run by both lookups;
     - `PaymentRequired`: the ar-io.dev HTTP 402 egress fee is recorded unless x402 payment is on;
-  - `metrics.mjs`;
+    - mainnet reads (`getBytes`, `gql`) never pay: on a 402 they record the x402 ask in
+      `stats.paywalled` and switch to the next mainnet gateway (`stats.gatewaySwitches`,
+      `fallbackNote`). `mainnetRead`/`mainnetLookup` pin one gateway per row (`{ fallbacks: [base] }`).
+      Tested with local 402 servers in `src/test/gateway.test.mjs`;
+    - `turboUpload(..., onInsufficient)`: a Turbo 402 / "insufficient balance" calls the refill hook
+      once, then retries; without a hook it fails fast (`isInsufficientBalance`);
+  - `metrics.mjs`: `retry()` backs off only on transient errors; `classifyError` decides by the error's HTTP
+    `status` when set (`httpError` sets it), else by a standalone code in the message, never digits inside a
+    port, URL or id (tested in `src/test/retry.test.mjs`);
   - `report.mjs`: tables for `report.md/html` and `results.csv`; `perVoter(res)` and
     `projection(res)` (10k/100k/1M voters) are derived from `res.runs` + `res.pricing.main`, so
     `bench report <results.json>` adds them to old runs. Booleans render as ✓/✗; HTML is escaped;
@@ -66,11 +79,27 @@ All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.e
     per-run USDC cap.
 - `bench run` also writes `receipts.csv` per run (`method,exp,electionId,nullifier,publisher,indexTxId,gateway`,
   appended per row) and stores `--notes` / `--notes=<text>` in `meta.notes`. Options accept `--name=value`.
+- `src/lib/paths.mjs`: `APP_ROOT`/`appRoot()` = code (repo, or `app/` of a release); `ROOT`/`root()` = data
+  (`ARWEAVE_TEST_HOME`, default `APP_ROOT`). Code paths (UI `public/`, the bench script the UI spawns) must use
+  `appRoot`; everything the user owns (.env, local.config.json, out/, bench-results/, …) uses `root`.
+- `src/cli/main.mjs`: the release entry point (`arweave-test <command>`). Picks the data folder:
+  `ARWEAVE_TEST_HOME` > `<pkg>/portable` marker → `<pkg>/data` > `<pkg>/installed` marker (.deb) →
+  `~/arweave-test` > repo. Copies the example files there, then imports `src/cli/<command>.mjs`.
+- `scripts/build-release.mjs`: `bundle` (esbuild → `dist/app`, same `src/cli`, `src/ui` depth so `APP_ROOT`
+  resolves; chunks in `src/chunks/`), `package linux-x64|win-x64` (official Node runtime verified against
+  SHASUMS256.txt, launchers, marker, tar.gz/.zip, .deb via dpkg-deb). `dist/` is git-ignored.
+- `.github/workflows/ci.yml`: `npm test` + build + CLI tests on the bundle, Ubuntu and Windows.
+  `release.yml`: on tag `v*` (must equal `v` + package.json version): test, build, verify the .deb and the
+  tar.gz in `ubuntu:26.04` and `ubuntu:26.10` containers, test the Windows zip with its own node.exe,
+  then publish a **pre-release** with SHA256SUMS.txt. Actions are pinned to commit SHAs. See docs/RELEASING.md.
+- `src/test/cli.test.mjs`: offline CLI tests (temp `ARWEAVE_TEST_HOME`, no keys); `CLI_APP=<app dir>` runs
+  them against a bundle.
 - `src/ui/args.mjs`: `runArgs` validates the Run tab and builds CLI args; notes travel as one
   `--notes=<text>` element so they can never act as a flag. Tested in `src/test/bench.test.mjs`.
 - `src/ui/server.mjs` + `src/ui/public/`: the local web UI (`npm run ui`, 127.0.0.1:8787; `UI_PORT` overrides).
   - Endpoints: `/api/meta`, `/api/wallets`, `/api/plan` (a dry run, returns a confirm token),
     `/api/run` (needs the matching token), `/api/stop`, `/api/topup/quote`, `/api/topup`,
+    `/api/topup-ar/quote`, `/api/topup-ar` (real AR; quote token like the devnet top-up, ≤ `AR_CAP_MAX` = 1 AR),
     `/api/results[/<dir>]` (adds `perVoter`, `projection`, `hasReceipts`),
     `/api/results/<dir>/receipts?offset&limit&q&exp` (paged, streamed), `/reports/<dir>/{report.html,receipts.csv}`,
     `/api/find`, `/api/proof/<indexId>`, `/api/events` (SSE console).
@@ -104,6 +133,9 @@ All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.e
   `sol-devnet.mjs topup --yes`, without the user's explicit go-ahead in this conversation.
 - Never run `bench.mjs topup --yes` or `bench.mjs run … --yes` without the user's go-ahead; never add
   `--mainnet --yes-permanent` or `--yes-large` unless the user asks. `predict` and dry runs are free.
+- **AR payments are real money.** Never pass `--pay-ar` (bench or upload) or run
+  `bench topup-ar … --yes` without the user's explicit go-ahead in this conversation, and never
+  raise `--max-ar` on your own. `topup-ar <AR>` without `--yes` and dry runs are free.
 - **x402 payments** need `--pay-402 --max-usdc <cap>` (or the UI toggle), and an
   `EVM_PRIVATE_KEY` the user put in `.env`. Never pay without the user's go-ahead, and never
   raise the cap on your own.
@@ -120,6 +152,10 @@ All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.e
   Do not try to get around the lifetime limit with extra wallets.
 - **Keep the index format stable.** Changing `voter-stark-chunks/v1` breaks `fetch.mjs` for
   proofs that are already on chain; add a new format version instead and keep reading v1.
+- **Never push commits or tags, and never create releases, without the user's explicit go-ahead each
+  time.** A pushed `v*` tag publishes a public pre-release.
+- Use `node:path` (`join`, `dirname`, `basename`) for file paths, never `'/'` string handling: CI and
+  releases run on Windows.
 - **Never delete `out/<proofId>/upload.json`**: it holds the tx ids and Turbo receipts.
 - Proof data and outputs are git-ignored (`uncompressed-ballots/`, `out/`, `post-processing/`,
   `*.bin`, `*.zst`).

@@ -1,0 +1,24 @@
+{
+  "schema": "voter-stark-bench/v1",
+  "meta": {
+    "started": "2026-01-01T00:00:00.000Z",
+    "finished": "2026-01-01T00:05:00.000Z",
+    "command": "run --methods dev-chunked --min-exp 3 --max-exp 4 --yes",
+    "notes": "synthetic fixture for the CLI tests (no real ids)",
+    "sys": { "cpu": "test cpu", "cores": 4, "ramGiB": 8, "platform": "linux x64", "node": "24.0.0" },
+    "arPay": { "capAr": 0.05, "spentAr": 0.01 }
+  },
+  "pricing": {
+    "at": "2026-01-01T00:00:00.000Z",
+    "main": { "perByte": 2, "perItem": 100, "usdPerWinc": 1e-6, "wincPerAr": 1e9, "freeMaxItem": 107520, "freeRemaining": 0 },
+    "dev": { "perByte": 1, "perItem": 10, "wincPerSol": 1e6, "freeMaxItem": 5242880, "freeRemaining": 0 }
+  },
+  "runs": [
+    { "method": "dev-chunked", "exp": 3, "n": 8, "items": 24, "wireMB": 0.96, "uploadMs": 1600, "chargedWinc": 800, "itemsPerSec": 15, "concurrency": 8, "downloadMBps": 1, "identical": 8, "total": 8, "lookupP50": 900, "arPaid": 0 },
+    { "method": "dev-chunked", "exp": 4, "n": 16, "items": 48, "wireMB": 1.92, "uploadMs": 3200, "chargedWinc": 1600, "itemsPerSec": 15, "concurrency": 8, "downloadMBps": 0.1, "identical": 10, "total": 16, "lookupP50": 1000, "readError": "6/16 proofs: payment required" },
+    { "method": "dev-chunked", "exp": 5, "n": 32, "error": "failed" }
+  ],
+  "arTopups": [
+    { "reason": "before the run: predicted mainnet cost", "ar": 0.01, "quotedWinc": 10000000, "wincBefore": 0, "wincAfter": 10000000, "creditedMs": 120000, "txId": "<arweave-tx-id>" }
+  ]
+}

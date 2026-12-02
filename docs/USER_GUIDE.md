@@ -71,13 +71,72 @@ is about storing and retrieving the bytes.
 | **GraphQL** | The query API of Arweave gateways. It's used to find the index item by its tags. |
 | **Gateway** | A server that serves Arweave data and GraphQL: `arweave.net`, `turbo-gateway.com`, `ardrive.net`, and `ar-io.dev` for the test service. |
 | **x402** | A "pay per download" standard. `ar-io.dev` charges testnet USDC (Base Sepolia) for heavy downloads; see [Costs and limits](#9-costs-and-limits). |
+| **AR / winston** | Arweave's own coin, real money. 1 AR = 10¹² winston. The Arweave key in `.env` is also an AR wallet. |
+| **Paying mainnet uploads** | Devnet SOL only buys *test* credits; it can't pay mainnet. Beyond the free tier, mainnet uploads need mainnet Turbo credits, which this tool buys with **AR from your Arweave wallet** (`--pay-ar`, or a manual `topup-ar`). Credits appear only after the AR transfer confirms on Arweave (usually a few minutes). |
+| **Gateway switch** | If a mainnet gateway answers a read with "payment required" (HTTP 402), the tool doesn't pay (x402 takes USDC, not AR); it records what was asked and reads from the next mainnet gateway instead. |
 
 ## 3. Install and set up
 
-### Requirements
+### Option A: a release download (nothing to install)
+
+Releases on the project's GitHub **Releases** page are pre-releases with three downloads. Each one
+contains its own Node.js runtime, so you don't need Node, npm or the source code.
+
+| Download | For | Where your data lives |
+|---|---|---|
+| `arweave-test-<version>-linux-x64.tar.gz` | Ubuntu 26.04 and later (x64), **portable** | `data/` inside the extracted folder |
+| `arweave-test_<version>_amd64.deb` | Ubuntu 26.04 and later (x64), installed | `~/arweave-test` |
+| `arweave-test-<version>-win-x64.zip` | Windows 10/11 (x64), **portable** | `data\` inside the extracted folder |
+
+"Your data" means `.env`, `local.config.json`, `uncompressed-ballots/`, `out/`, `bench-results/`
+and the other folders this guide mentions. Set `ARWEAVE_TEST_HOME` to use any other folder. Check a
+download against `SHA256SUMS.txt` from the same release (`sha256sum -c SHA256SUMS.txt --ignore-missing`).
+
+**Ubuntu, portable:**
+
+```bash
+tar -xzf arweave-test-<version>-linux-x64.tar.gz
+cd arweave-test-<version>-linux-x64
+./arweave-test                      # command list + where the data folder is
+cp data/.env.example data/.env && chmod 600 data/.env   # then fill in the keys
+./arweave-test ui                   # web UI on http://127.0.0.1:8787
+```
+
+The folder can live anywhere, including a USB stick. Delete the `portable` file to keep the data
+in `~/arweave-test` instead.
+
+**Ubuntu, .deb:**
+
+```bash
+sudo apt install ./arweave-test_<version>_amd64.deb
+arweave-test                         # creates ~/arweave-test with .env.example
+cp ~/arweave-test/.env.example ~/arweave-test/.env && chmod 600 ~/arweave-test/.env
+arweave-test ui
+```
+
+Remove it with `sudo apt remove arweave-test`; your `~/arweave-test` folder stays.
+
+**Windows:** unzip, open the folder in a terminal, and run `arweave-test.cmd` (the command list),
+then copy `data\.env.example` to `data\.env`, fill it in, and run `arweave-test.cmd ui`. The files
+aren't code-signed, so SmartScreen may warn on first run ("More info" → "Run anyway").
+
+**Commands in a release.** `arweave-test <command> [args]` replaces `npm run <script> -- [args]`
+everywhere in this guide:
+
+| Release | Source checkout |
+|---|---|
+| `arweave-test ui` | `npm run ui` |
+| `arweave-test bench …` | `npm run bench -- …` |
+| `arweave-test prepare` | `npm run prepare-proofs` |
+| `arweave-test upload`, `status`, `fetch`, `whoami`, `sol-devnet`, `turbo-ar`, `ar-l1` | `npm run <same name>` |
+| `arweave-test version` | the `version` in `package.json` |
+
+### Option B: from source
+
+#### Requirements
 
 - **Node.js 24 or newer.** The tool uses Node's built-in zstd and `.env` loading.
-- Linux or macOS. Windows should work under WSL.
+- Linux, macOS or Windows.
 - Google Chrome only if you want to take headless screenshots, otherwise not needed.
 
 ```bash
@@ -165,6 +224,7 @@ listens on 127.0.0.1. Keys stay in the server process; the page sees public addr
 | **Sizes** | From 2^min to 2^max proofs (2^3 … 2^16). Above 2^10 needs the "large" tick. |
 | **Parallel uploads** | How many uploads run at once (default 8). From 2^10 on, the tool caps it at 4 to avoid the test service's rate limit. |
 | **Test-gateway download fee (x402)** | Off by default: downloads the gateway refuses with "payment required" are recorded as such. Tick it and set a USDC cap to pay instead. It's greyed out until `EVM_PRIVATE_KEY` is set. |
+| **Mainnet upload payment (real AR)** | Shown only with `mainnet-free`. Off by default. Tick it and set a cap (≤ 1 AR) to let the run buy the missing mainnet credits with AR from your Arweave wallet: once before uploading (the predicted shortfall + 10%), and again if Turbo still says "insufficient balance" mid-run. Never above the cap. The dry run shows the shortfall in AR and your wallet's AR, and refuses if the wallet or the cap is too small. |
 | **Run notes** | Free text saved in the results and reports, for example "laptop, home Wi-Fi 100 Mbit". Nothing about your machine is detected automatically, except the CPU/RAM/Node line that every report has. |
 | **Dry run (free)** | Fetches prices and balances and shows the plan and cost. Nothing is uploaded. |
 | **Start…** | Enabled only after a dry run with enough credits. It opens a confirmation box with the cost. The server only accepts a start that matches the confirmed dry run, within 15 minutes; changing any field means you have to run the dry run again. |
@@ -187,11 +247,17 @@ Public addresses and balances only:
 | Row | Meaning |
 |---|---|
 | Solana (devnet) | Address, devnet SOL, test credits, free test-tier bytes left, and the **publisher address** your test uploads carry. |
-| Arweave (mainnet) | Address, mainnet Turbo credits, free mainnet bytes left. |
+| Arweave wallet (mainnet) | Address and its **AR** balance (real money; pays mainnet credits). |
+| Mainnet Turbo credits | Credits bought with AR, and free mainnet bytes left. |
 | EVM (Base Sepolia) | Address and test USDC, if `EVM_PRIVATE_KEY` is set. |
 
 **Top up:** enter SOL → **Get quote (free)** → confirm. This sends devnet SOL to Turbo for test
 credits. The result appears as a "topup" entry in Results.
+
+**Top up mainnet credits with AR (real money):** enter AR (≤ 1) → **Get quote (free)** → confirm
+"Send real AR". This sends AR from your Arweave wallet to Turbo. The job waits until the credits
+appear (usually minutes; up to 30 min, `AR_TOPUP_TIMEOUT_S`) and is saved as a "topup-ar" entry in
+Results with the Arweave transfer id. The button is hidden when the wallet has less AR than asked.
 
 ### Find a proof
 
@@ -203,7 +269,8 @@ credits. The result appears as a "topup" entry in Results.
   mainnet) and publisher address. Optionally pay a test-gateway download fee, up to a cap.
 - **Result:** search time, download time, total time, proof size, bytes downloaded, chunk count,
   index id, SHA-256, and "matches local original ✓/✗" when `uncompressed-ballots/<nullifier>.bin`
-  exists. **Download proof (.bin)** saves the restored file.
+  exists. **Download proof (.bin)** saves the restored file. On mainnet, if the chosen gateway
+  asks for payment, the result says which gateway served the proof instead and what was asked.
 
 Test-service proofs are only searchable for a few hours after a run (see
 [Troubleshooting](#11-troubleshooting)). Mainnet proofs are searchable forever.
@@ -225,6 +292,8 @@ Everything the UI does is also available as commands. `npm run <script> -- <args
 | `predict [--min-exp 3] [--max-exp 16] [--concurrency 8]` | Exact prices for every method and size, from live price quotes. | no |
 | `topup <SOL>` | Quote for turning devnet SOL into test credits. | no |
 | `topup <SOL> --yes` | Sends the devnet SOL. | devnet SOL |
+| `topup-ar <AR>` | Quote: how many mainnet credits that AR buys, your wallet's AR and current credits. | no |
+| `topup-ar <AR> --yes` | Sends real AR to Turbo and waits until the credits appear; saved in `bench-results/`. | **real AR** |
 | `run [options]` | **Dry run:** plan and predicted cost; refuses if credits are short. | no |
 | `run [options] --yes` | Uploads, measures, writes `bench-results/<time>/`. | test credits |
 | `report <results.json>` | Rebuilds `report.md`, `report.html` and `results.csv`, including the per-voter and projection tables, for any run. | no |
@@ -248,7 +317,9 @@ Everything the UI does is also available as commands. `npm run <script> -- <args
 | `--yes-large` | Allow sizes above 2^10. |
 | `--mainnet --yes-permanent` | Allow `mainnet-free`: **permanent, public** uploads. |
 | `--pay-402 --max-usdc <cap>` | Pay the test gateway's download fee in test USDC, up to the cap. Needs `EVM_PRIVATE_KEY`. |
+| `--pay-ar --max-ar <cap>` | With `mainnet-free`: buy missing mainnet credits with **real AR** from the Arweave wallet, up to the cap, before the run and once more if Turbo runs short. |
 | `--allow-paid` (`upload`) | Let mainnet uploads spend Turbo credits when an item isn't free. |
+| `--pay-ar --max-ar <cap>` (`upload`) | Also buy the missing credits with real AR when Turbo refuses an item, up to the cap (implies `--allow-paid`). |
 
 Examples:
 
@@ -257,6 +328,9 @@ npm run bench -- predict --max-exp 16
 npm run bench -- run --max-exp 8                                     # dry run
 npm run bench -- run --max-exp 8 --notes "desk PC, fibre" --yes      # upload + measure
 npm run bench -- run --max-exp 10 --yes --pay-402 --max-usdc 0.05    # also pay download fees
+npm run bench -- topup-ar 0.05                                       # quote only (free)
+npm run bench -- run --methods mainnet-free --mainnet --yes-permanent --min-exp 7 --max-exp 7 \
+  --pay-ar --max-ar 0.15                                             # dry run: shortfall in AR, wallet AR
 npm run bench -- report bench-results/2026-12-01T17-53-13-867Z/results.json
 ```
 
@@ -266,7 +340,7 @@ npm run bench -- report bench-results/2026-12-01T17-53-13-867Z/results.json
 |---|---|---|
 | 1 | `npm run prepare-proofs` | Offline: compresses each `uncompressed-ballots/*.bin`, splits it, writes `out/<proofId>/{chunk-<i>.bin,index.json}`, and checks the round trip. |
 | 2 | `npm run whoami` | Prints the Arweave address of the key in `.env`. |
-| 3 | `npm run upload` | Uploads chunks, then the index, to **mainnet** (free tier only unless `--allow-paid`). It can be resumed; tx ids go to `out/<proofId>/upload.json`. |
+| 3 | `npm run upload` | Uploads chunks, then the index, to **mainnet** (free tier only unless `--allow-paid`; add `--pay-ar --max-ar <cap>` to buy missing credits with AR). It can be resumed; tx ids go to `out/<proofId>/upload.json`. |
 | 4 | `npm run status` | Turbo status per tx; `FINALIZED` = permanent on Arweave. |
 | 5 | `npm run fetch -- <indexTxId> [outDir]` | Downloads, verifies every hash and restores to `post-processing/<proofId>/`. `GATEWAY_URL` overrides `https://arweave.net`. |
 
@@ -305,6 +379,7 @@ reports use short ones (in brackets).
 | vs predicted | % | Charged vs the pre-run prediction. Measured within 0.02%. | Lets you trust `predict`. |
 | Devnet SOL / USD | SOL / $ | Credits converted at the run's exchange rates. | Same cost in money terms. |
 | Parallel | count | Concurrent uploads used for this size. | Context for the timings. |
+| AR paid (`arPaid`) | AR | Real AR sent to Turbo during this row (only with `--pay-ar`). | Real mainnet cost. |
 
 ### Find my proof by receipt (32 random voters per size)
 
@@ -362,7 +437,7 @@ Downloads **every** proof of the size and compares it with the original.
 | Tamper rejected | A flipped byte in one chunk is rejected by the hash check. It must always be ✓. |
 | x402 paid | Test USDC paid for this size, if paying was enabled. |
 | Peak memory | Highest resident memory of the bench process during the row. |
-| Note | For example "264/512 proofs: payment required (gateway download limit, HTTP 402)". |
+| Note | For example "264/512 proofs: payment required (gateway download limit, HTTP 402)". On mainnet: "payment asked by <gateway> (…); switched gateway N×" when reads moved to another gateway. |
 
 The report's "Measured runs" table also has `1 proof p50 ms` (time to restore one proof by its
 index id) and `Range` (whether the gateway supports partial downloads).
@@ -375,11 +450,16 @@ index id) and `Range` (whether the gateway supports partial downloads).
 - **Download the stored proof by id:** download speed without the search, and partial-download
   support.
 
+These two tables compare gateways, so each row stays on its own gateway: if one asks for payment,
+its row says so ("payment required: asks …") instead of switching.
+
 ### Prediction and top-up
 
 - **Prediction** (`bench predict`): items, MB, credits, USD, SOL, AR and estimated times for every
   method and size, using live prices and measured speeds.
 - **Top-up:** SOL sent, credits received, network fee and time until the credits appear.
+- **Mainnet top-ups with AR:** why (before the run / refill / manual), AR sent, quoted credits,
+  credits before and after, time until credited, Arweave transfer id; plus "spent X of the cap".
 
 ## 8. Reading a run: a worked example
 
@@ -422,7 +502,9 @@ about 3.5 days to upload at the test service's measured rate with 4 parallel upl
 |---|---|---|
 | Mainnet free tier | ≤ 105 KiB per item, 10 MiB per wallet **and** per IP in total | ≈ 90 proofs. Chunking fits the per-item limit; it doesn't get around the total. |
 | Mainnet paid | ≈ $44 per GiB, once, permanent | ≈ $0.005 per proof. |
+| Mainnet paid in AR | ≈ 0.0023 AR per proof (at the time of writing) + 10% margin per top-up, + the Arweave transfer fee | `--pay-ar` / `topup-ar`. Credits appear only after the transfer confirms. A 2^7 run beyond the free tier is ≈ 0.11 AR. |
 | Native Arweave L1 | ≈ 0.0033 AR per proof | Rounds up to 256 KiB per transaction. |
+| Mainnet gateway download fee | Not seen so far; would be x402 (USDC) | Never paid: the tool switches to another mainnet gateway and records the ask. |
 | Test service free tier | 5 MiB per item, 100 MiB in total | Used up after the first runs. |
 | Test service paid | devnet SOL (free from a faucet) | ≈ 0.15 SOL for 2^3–2^10. |
 | Test service rate limit | HTTP 429 under heavy parallel upload | The bench retries with backoff and caps parallelism at 4 from 2^10. |
@@ -476,6 +558,11 @@ carries `Original-Sha256`.
 | "no mainnet proof configured" | `local.config.json` is missing or incomplete; see section 3. Only the mainnet read checks need it. |
 | Find a proof: "no proof found" on the test service | Test uploads are never mined, so `ar-io.dev` stops returning them from search after some hours. Search right after a run, or use mainnet. Downloading by index id still works. |
 | "not enough Turbo dev credits for this plan" | Top up in the Wallets tab, or run `npm run bench -- topup 0.3 --yes`. Free devnet SOL is at faucet.solana.com. |
+| "mainnet plan needs ≈ X AR of credits beyond the free tier" | The free tier is used up for this plan. Add `--pay-ar --max-ar <cap>` (UI: tick "Pay with the Arweave wallet"), or top up first with `topup-ar <AR> --yes`. |
+| "not enough AR in the Arweave wallet" | Send AR to the address shown in Wallets (from an exchange or another wallet), wait for it to confirm, then dry-run again. |
+| "… above --max-ar" / "would exceed the cap" | The run would need more AR than the cap. Raise the cap yourself or pick smaller sizes. |
+| "sent but not credited within …" | The AR transfer was sent but Turbo hadn't credited it in time (slow confirmation). It's counted as spent; check the credits in Wallets a bit later; they normally arrive. `AR_TOPUP_TIMEOUT_S` sets the wait. |
+| "not enough Turbo credits for this upload" | Turbo refused a mainnet item and AR paying wasn't enabled. Top up or add `--pay-ar --max-ar`. |
 | "Solana key: …" / "Arweave key: …" | That key is missing or malformed in `.env`; check the layout in `.env.example`. |
 | x402 toggle greyed out | `EVM_PRIVATE_KEY` isn't set or isn't `0x` + 64 hex. Restart the UI after editing `.env`. |
 | `EADDRINUSE 127.0.0.1:8787` | A UI is already running. Use it, stop it, or start another on `UI_PORT=8788 npm run ui`. |
@@ -497,7 +584,8 @@ carries `Original-Sha256`.
   requests. Spending actions need a fresh dry run and an explicit confirmation.
 - **Spending is opt-in.** Every command that spends or publishes needs an explicit flag (see the
   flags table in section 6). x402 payments are capped and only go to the expected test network
-  and token.
+  and token. AR payments are capped per run (UI: ≤ 1 AR), check the wallet balance first, and are
+  only sent to Turbo's mainnet payment service through the Turbo SDK.
 - **Run notes are yours.** Only what you type is stored; nothing is fingerprinted.
 
 ## 13. FAQ
@@ -519,6 +607,14 @@ tags, but the search filters by the publisher's address, so their items are neve
 **Do test results carry over to mainnet?** Sizes, item counts and prices do: the mainnet price
 model is applied to the same items. Upload speed and search latency depend on the service and
 gateway; the mainnet read tables show real mainnet gateway timings for comparison.
+
+**Why can't devnet SOL pay for mainnet?** Turbo's test service and mainnet have separate credit
+ledgers; devnet SOL is free test money and only buys test credits. Mainnet needs real value: here,
+AR from the Arweave wallet you already use for uploads.
+
+**Why doesn't AR pay gateway download fees?** Gateway fees use x402, which settles in USDC on an
+EVM network, not in AR. Since mainnet data is served by many gateways, the tool simply reads from
+another one and records which gateway asked and how much.
 
 **How do I get back a proof I uploaded myself?** Keep the index id (`out/<proofId>/upload.json`
 or `receipts.csv`) and use `npm run fetch -- <indexTxId>`, or search by its tags in the Find tab.

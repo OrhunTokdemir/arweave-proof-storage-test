@@ -184,16 +184,28 @@ async function signBatch(proofs, signer) {
 }
 
 /** Upload pre-signed items to Turbo. Returns per-item stats and total winc charged. */
-async function turboUpload(turbo, items, concurrency, stats) {
+/** Turbo refuses an upload it can't charge for: HTTP 402 / "insufficient balance". */
+export const isInsufficientBalance = (e) => /\b402\b|insufficient/i.test(String(e?.message ?? e));
+
+async function turboUpload(turbo, items, concurrency, stats, onInsufficient) {
   const lat = [];
   let winc = 0;
   const t0 = now();
+  let done = 0;
   await pool(items, concurrency, async (it) => {
     const t = now();
-    const res = await retry(() => turbo.uploadSignedDataItem({
+    const send = () => retry(() => turbo.uploadSignedDataItem({
       dataItemStreamFactory: () => Readable.from(it.raw),
       dataItemSizeFactory: () => it.raw.length,
     }), stats, { tries: 10 });
+    let res;
+    try { res = await send(); } catch (e) {
+      if (!isInsufficientBalance(e)) throw e;
+      if (!onInsufficient) throw new Error(`not enough Turbo credits for this upload (${String(e.message ?? e).slice(0, 120)}); top up first or use --pay-ar`);
+      await onInsufficient(items.slice(done).reduce((a, x) => a + x.raw.length, 0)); // bytes still to upload
+      res = await send();
+    }
+    done++;
     if (res.id !== it.id) throw new Error(`upload id mismatch ${res.id} != ${it.id}`);
     lat.push(now() - t);
     winc += Number(res.winc ?? 0);
@@ -252,7 +264,7 @@ export async function write(methodId, proofs, ctx) {
   const ts = now();
   const { items, restore, owner = null } = m.layout === 'batch' ? await signBatch(proofs, signer) : await signChunked(proofs, signer, ctx.electionId);
   const signMs = now() - ts;
-  const up = await turboUpload(turbo, items, ctx.concurrency, stats);
+  const up = await turboUpload(turbo, items, ctx.concurrency, stats, ctx.onInsufficient);
   return {
     ...up, stats, signMs, restore, owner, electionId: ctx.electionId, doneAt: now(),
     items: items.length,
@@ -297,20 +309,52 @@ export class PaymentRequired extends Error {}
 export const PAYMENT_REQUIRED_MSG = 'payment required (gateway download limit, HTTP 402)';
 
 async function httpError(r, what) {
+  if (r.status === 402) {
+    // x402 bodies list what would be accepted: amount (base units), asset, network.
+    let asked = null;
+    try { const a = (await r.json())?.accepts?.[0]; if (a) asked = `${a.maxAmountRequired ?? '?'} units of ${a.extra?.name ?? a.asset ?? '?'} on ${a.network ?? '?'}`; } catch { /* not JSON */ }
+    return Object.assign(new PaymentRequired(`${what}: ${PAYMENT_REQUIRED_MSG}`), { asked, status: 402 });
+  }
   await r.body?.cancel();
-  if (r.status === 402) return new PaymentRequired(`${what}: ${PAYMENT_REQUIRED_MSG}`);
   const e = new Error(`${what}: HTTP ${r.status}`);
+  e.status = r.status; // retry() decides by this, not by digits in the URL
   e.retryAfterMs = retryAfterMs(r);
   return e;
 }
 
-async function getBytes(base, id, stats, range, fetchFn = fetch) {
-  return retry(async () => {
-    const r = await fetchFn(`${base}/${id}`, range ? { headers: { Range: range } } : undefined);
-    if (!r.ok) throw await httpError(r, `${base}/${id}`);
-    return { status: r.status, buf: Buffer.from(await r.arrayBuffer()) };
-  }, stats, { tries: 8 });
+const MAINNET_SET = new Set([...MAINNET_READ_GATEWAYS, GATEWAYS.main]);
+/** Gateways to try in order: a mainnet gateway falls back to the other mainnet gateways; others stand alone. */
+const gatewayOrder = (base, fallbacks) => fallbacks ?? (MAINNET_SET.has(base) ? [base, ...MAINNET_READ_GATEWAYS.filter((g) => g !== base)] : [base]);
+
+/**
+ * Try `once(gateway)` on each gateway in order while the answer is HTTP 402 (payment required). Mainnet reads
+ * are never paid (x402 takes USDC, not AR); a 402 is recorded in stats.paywalled and the next gateway is tried.
+ */
+async function withGatewayFallback(base, stats, fallbacks, once) {
+  const order = gatewayOrder(base, fallbacks);
+  for (let i = 0; i < order.length; i++) {
+    try {
+      const out = await once(order[i]);
+      if (i) stats.gatewaySwitches = (stats.gatewaySwitches ?? 0) + 1;
+      return out;
+    } catch (e) {
+      if (!(e instanceof PaymentRequired) || order.length === 1) throw e;
+      (stats.paywalled ??= {})[order[i]] = e.asked ?? 'payment required';
+      if (i === order.length - 1) throw e;
+    }
+  }
 }
+
+export async function getBytes(base, id, stats = {}, range, fetchFn = fetch, { fallbacks } = {}) {
+  return withGatewayFallback(base, stats, fallbacks, (gw) => retry(async () => {
+    const r = await fetchFn(`${gw}/${id}`, range ? { headers: { Range: range } } : undefined);
+    if (!r.ok) throw await httpError(r, `${gw}/${id}`);
+    return { status: r.status, buf: Buffer.from(await r.arrayBuffer()), gateway: gw };
+  }, stats, { tries: 8 }));
+}
+
+/** Readable note for rows: which gateways asked for payment and how many reads switched. */
+export const fallbackNote = (stats) => (stats.paywalled ? `payment asked by ${Object.entries(stats.paywalled).map(([g, a]) => `${g.replace('https://', '')} (${a})`).join(', ')}; switched gateway ${stats.gatewaySwitches ?? 0}×` : null);
 
 /** Restore every proof, compare to the originals, measure single-proof latency and tamper rejection. */
 export async function read(methodId, written, originals, ctx, base = GATEWAYS[METHODS[methodId].env === 'main' ? 'main' : METHODS[methodId].env]) {
@@ -382,21 +426,22 @@ export async function read(methodId, written, originals, ctx, base = GATEWAYS[ME
     singleProofMs: perProof.length ? round(pct(perProof, 50), 0) : null,
     singleProofP95Ms: perProof.length ? round(pct(perProof, 95), 0) : null,
     rangeSupported, singleRangeMs, singleRangeBytes, readRetries: stats.retries, readThrottled: stats.throttled,
-    readPaywalled: paywalled, readError: paywalled ? `${paywalled}/${originals.length} proofs: ${PAYMENT_REQUIRED_MSG}` : null,
+    readPaywalled: paywalled, readError: paywalled ? `${paywalled}/${originals.length} proofs: ${PAYMENT_REQUIRED_MSG}` : fallbackNote(stats),
+    readGatewaySwitches: stats.gatewaySwitches ?? 0,
   };
 }
 
 // ---------------------------------------------------------------- find by receipt
 
 /** POST a GraphQL query to a gateway (retries 429/5xx). */
-async function gql(base, query, variables, stats) {
-  return retry(async () => {
-    const r = await fetch(`${base}/graphql`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query, variables }) });
-    if (!r.ok) throw await httpError(r, `${base}/graphql`);
+async function gql(base, query, variables, stats = {}, fallbacks) {
+  return withGatewayFallback(base, stats, fallbacks, (gw) => retry(async () => {
+    const r = await fetch(`${gw}/graphql`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query, variables }) });
+    if (!r.ok) throw await httpError(r, `${gw}/graphql`);
     const j = await r.json();
-    if (j.errors?.length) throw new Error(`${base}/graphql: ${j.errors[0].message}`);
+    if (j.errors?.length) throw new Error(`${gw}/graphql: ${j.errors[0].message}`);
     return j.data;
-  }, stats, { tries: 8 });
+  }, stats, { tries: 8 }));
 }
 
 const FIND_QUERY = `query($owners:[String!],$tags:[TagFilter!]){ transactions(owners:$owners, tags:$tags, first:2){ edges{ node{ id } } } }`;
@@ -405,21 +450,23 @@ const FIND_QUERY = `query($owners:[String!],$tags:[TagFilter!]){ transactions(ow
  * What a voter does with their receipt: find the index item of their own proof by its nullifier, filtered by
  * the publisher's address (so nobody else can plant an item under the same tags). Returns the index ids found.
  */
-export async function findByReceipt(base, { owner, electionId, nullifier }, stats = {}) {
+export async function findByReceipt(base, { owner, electionId, nullifier }, stats = {}, { fallbacks } = {}) {
   const tags = [
     { name: 'App-Name', values: [APP_NAME] }, { name: 'Type', values: ['proof-index'] }, { name: 'Proof-Id', values: [nullifier] },
     ...(electionId ? [{ name: 'Election-Id', values: [electionId] }] : []),
   ];
-  const data = await gql(base, FIND_QUERY, { owners: [owner], tags }, stats);
+  const data = await gql(base, FIND_QUERY, { owners: [owner], tags }, stats, fallbacks);
   return data.transactions.edges.map((e) => e.node.id);
 }
 
 /** Download a proof from its index id and restore it. Returns { bytes, downloaded }. */
-export async function fetchProof(base, indexId, stats = {}, fetchFn = fetch) {
-  const idxBuf = (await getBytes(base, indexId, stats, undefined, fetchFn)).buf;
-  const idx = JSON.parse(idxBuf.toString('utf8'));
-  const chunks = await Promise.all(idx.chunks.map(async (c) => (await getBytes(base, c.txId, stats, undefined, fetchFn)).buf));
-  return { bytes: reassemble(idx, chunks), downloaded: idxBuf.length + chunks.reduce((s, c) => s + c.length, 0), index: idx };
+export async function fetchProof(base, indexId, stats = {}, fetchFn = fetch, opts = {}) {
+  const first = await getBytes(base, indexId, stats, undefined, fetchFn, opts);
+  const idx = JSON.parse(first.buf.toString('utf8'));
+  // Chunks come from the gateway that served the index (it may have switched after a 402).
+  const gw = first.gateway ?? base;
+  const chunks = await Promise.all(idx.chunks.map(async (c) => (await getBytes(gw, c.txId, stats, undefined, fetchFn, opts)).buf));
+  return { bytes: reassemble(idx, chunks), downloaded: first.buf.length + chunks.reduce((s, c) => s + c.length, 0), index: idx, gateway: gw };
 }
 
 /**
@@ -479,6 +526,7 @@ export async function lookup(methodId, written, originals, ctx = {}, base = GATE
     }
   }
   if (out.lookupPaywalled) out.lookupError ??= `${out.lookupPaywalled}/${out.lookupN}: ${PAYMENT_REQUIRED_MSG}`;
+  out.lookupError ??= fallbackNote(stats);
   let neg = {};
   try { neg = await wrongReceiptChecks(base, who(picked[0]), stats); } catch (e) { out.lookupError ??= `wrong-receipt checks: ${String(e.message ?? e).slice(0, 160)}`; }
   return {
@@ -491,6 +539,10 @@ export async function lookup(methodId, written, originals, ctx = {}, base = GATE
   };
 }
 
+// Per-gateway comparison tables pin one gateway: a 402 there is that gateway's result, not a reason to switch.
+const PIN = (base) => ({ fallbacks: [base] });
+const paidNote = (e) => (e instanceof PaymentRequired ? `${PAYMENT_REQUIRED_MSG}${e.asked ? `: asks ${e.asked}` : ''}` : String(e.message ?? e).slice(0, 200));
+
 /** Read-only: the same receipt lookup for the proof already stored on mainnet, from several gateways. */
 export async function mainnetLookup(localFile, reps = 3) {
   if (!mainnetProofSet()) return [{ gateway: '—', reps: 0, found: 0, identical: 0, error: MAINNET_PROOF_MISSING }];
@@ -501,14 +553,14 @@ export async function mainnetLookup(localFile, reps = 3) {
     for (let i = 0; i < reps; i++) {
       try {
         const t0 = now();
-        const ids = await findByReceipt(base, { owner: KNOWN_PUBLISHER, nullifier: KNOWN_NULLIFIER });
+        const ids = await findByReceipt(base, { owner: KNOWN_PUBLISHER, nullifier: KNOWN_NULLIFIER }, {}, PIN(base));
         const t1 = now();
         if (!ids.includes(KNOWN_INDEX_TX)) continue;
         found++;
-        const p = await fetchProof(base, KNOWN_INDEX_TX, {});
+        const p = await fetchProof(base, KNOWN_INDEX_TX, {}, fetch, PIN(base));
         find.push(t1 - t0); total.push(now() - t0);
         if (!localFile || p.bytes.equals(localFile)) identical++;
-      } catch (e) { err = String(e.message ?? e).slice(0, 200); }
+      } catch (e) { err = paidNote(e); }
     }
     let neg = {};
     try { neg = await wrongReceiptChecks(base, { owner: KNOWN_PUBLISHER, nullifier: KNOWN_NULLIFIER }); } catch (e) { err ??= `wrong-receipt checks: ${String(e.message ?? e).slice(0, 160)}`; }
@@ -533,15 +585,15 @@ export async function mainnetRead(localFile, reps = 3) {
       try {
         const stats = {};
         const t = now();
-        const idx = JSON.parse((await getBytes(base, KNOWN_INDEX_TX, stats)).buf.toString('utf8'));
+        const idx = JSON.parse((await getBytes(base, KNOWN_INDEX_TX, stats, undefined, fetch, PIN(base))).buf.toString('utf8'));
         const tIdx = now() - t;
-        const chunks = await Promise.all(idx.chunks.map(async (c) => (await getBytes(base, c.txId, stats)).buf));
+        const chunks = await Promise.all(idx.chunks.map(async (c) => (await getBytes(base, c.txId, stats, undefined, fetch, PIN(base))).buf));
         const restored = reassemble(idx, chunks);
         times.push({ total: now() - t, index: tIdx });
         bytes = chunks.reduce((s, c) => s + c.length, 0);
         if (!localFile || restored.equals(localFile)) ok++;
-        if (range === null) range = (await getBytes(base, idx.chunks[0].txId, stats, 'bytes=0-99')).status === 206;
-      } catch (e) { err = String(e.message ?? e); }
+        if (range === null) range = (await getBytes(base, idx.chunks[0].txId, stats, 'bytes=0-99', fetch, PIN(base))).status === 206;
+      } catch (e) { err = paidNote(e); }
     }
     const totals = times.map((x) => x.total);
     rows.push({

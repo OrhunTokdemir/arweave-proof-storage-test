@@ -1,0 +1,40 @@
+# Offline tests on every push and pull request: unit tests, CLI tests, and the CLI tests again against the
+# release bundle. No secrets, no keys, no paid or network-dependent steps.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Unit + CLI tests
+        run: npm test
+      - name: Bundle (esbuild)
+        run: npm run build
+      - name: CLI tests against the bundle
+        run: npm run test:cli
+        env:
+          CLI_APP: dist/app

@@ -19,7 +19,7 @@ export const RUN_COLS = [
   ['balanceDelta', 'balance Δ winc'], ['freeUsed', 'free bytes used'], ['usd', 'USD'], ['sol', 'SOL'],
   ['downloadMs', 'read ms'], ['downloadMBps', 'read MB/s'], ['verifyMs', 'verify ms'], ['singleProofMs', '1 proof p50 ms'],
   ['singleRangeMs', '1 proof via Range ms'], ['rangeSupported', 'Range'], ['identical', 'identical'],
-  ['tamperRejected', 'tamper rejected'], ['concurrency', 'parallel'], ['peakRssMB', 'peak RSS MB'], ['readError', 'read note'], ['error', 'error'],
+  ['tamperRejected', 'tamper rejected'], ['concurrency', 'parallel'], ['arPaid', 'AR paid'], ['peakRssMB', 'peak RSS MB'], ['readError', 'read note'], ['error', 'error'],
 ];
 // Voter use case: from the receipt (nullifier) + election id + publisher address to the restored proof.
 export const LOOKUP_COLS = [
@@ -98,6 +98,10 @@ export const READ_COLS = [
   ['gateway', 'gateway'], ['reps', 'reps'], ['identical', 'identical'], ['bytes', 'bytes'], ['coldMs', 'cold ms'],
   ['warmMedianMs', 'warm median ms'], ['indexMs', 'index ms'], ['MBps', 'MB/s'], ['rangeSupported', 'Range'], ['error', 'error'],
 ];
+const AR_TOPUP_COLS = [
+  ['reason', 'reason'], ['ar', 'AR sent'], ['quotedWinc', 'quoted winc'], ['wincBefore', 'winc before'], ['wincAfter', 'winc after'],
+  ['creditedMs', 'credited after ms'], ['txId', 'tx'],
+];
 const TOPUP_COLS = [
   ['sol', 'SOL sent'], ['txId', 'tx'], ['solBefore', 'SOL before'], ['solAfter', 'SOL after'], ['networkFeeSol', 'network fee SOL'],
   ['quotedWinc', 'quoted winc'], ['wincBefore', 'winc before'], ['wincAfter', 'winc after'], ['creditedMs', 'credited after ms'],
@@ -121,6 +125,7 @@ function sections(res) {
     }
   }
   if (res.topup) out.push({ title: 'Top-up: devnet SOL → Turbo dev credits', cols: TOPUP_COLS, rows: [res.topup] });
+  if (res.arTopups?.length) out.push({ title: 'Mainnet top-ups: real AR → Turbo credits (Arweave wallet)', cols: AR_TOPUP_COLS, rows: res.arTopups });
   const looked = (res.runs ?? []).filter((r) => r.lookupN != null);
   if (looked.length) out.push({ title: 'Find my proof by receipt (GraphQL by nullifier, then download)', cols: LOOKUP_COLS, rows: looked });
   if (res.lookups?.length) out.push({ title: 'Mainnet find by receipt (existing proof, read-only)', cols: MAINNET_LOOKUP_COLS, rows: res.lookups });

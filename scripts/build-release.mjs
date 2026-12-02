@@ -1,0 +1,172 @@
+// Release build.
+//   node scripts/build-release.mjs                 bundle the app into dist/app (esbuild; no node_modules needed at run time)
+//   node scripts/build-release.mjs package <platform>
+//        <platform> = linux-x64 | win-x64. Adds the official Node runtime (checksum-verified against nodejs.org's
+//        SHASUMS256.txt), launchers and a `portable` marker, then writes dist/arweave-test-<version>-<platform>.tar.gz
+//        (or .zip). On linux-x64 it also writes dist/arweave-test_<version>_amd64.deb when dpkg-deb is available.
+//   Env: NODE_DIST_VERSION (default: the Node running this script), DEB_MAINTAINER (default: generic).
+import { build } from 'esbuild';
+import { createHash } from 'node:crypto';
+import { cpSync, mkdirSync, rmSync, readFileSync, writeFileSync, readdirSync, existsSync, chmodSync, symlinkSync } from 'node:fs';
+import { join, resolve, dirname } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const DIST = join(REPO, 'dist');
+const APP = join(DIST, 'app');
+const pkg = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'));
+const VERSION = pkg.version;
+const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { stdio: 'inherit', ...opts });
+
+async function bundle() {
+  rmSync(APP, { recursive: true, force: true });
+  const entries = [
+    ...readdirSync(join(REPO, 'src/cli')).filter((f) => f.endsWith('.mjs')).map((f) => `src/cli/${f}`),
+    'src/ui/server.mjs',
+  ];
+  await build({
+    absWorkingDir: REPO,
+    entryPoints: entries.map((e) => ({ in: e, out: e.replace(/\.mjs$/, '') })),
+    outdir: APP,
+    outExtension: { '.js': '.mjs' },
+    bundle: true,
+    splitting: true, // shared code goes into chunks next to the entries (same folder depth is kept for entries)
+    chunkNames: 'src/chunks/[name]-[hash]',
+    format: 'esm',
+    platform: 'node',
+    target: 'node24',
+    minify: false,
+    legalComments: 'linked',
+    logLevel: 'warning',
+    // Optional native speed-ups; every dependency that uses them falls back to pure JS when they are missing.
+    external: ['bufferutil', 'utf-8-validate', 'bigint-buffer', 'pino-pretty', 'encoding'],
+    // CommonJS dependencies inside an ESM bundle need require/__dirname.
+    banner: {
+      js: "import { createRequire as __cr } from 'node:module'; import { fileURLToPath as __fu } from 'node:url'; import { dirname as __dn } from 'node:path';\n"
+        + 'const require = __cr(import.meta.url); const __filename = __fu(import.meta.url); const __dirname = __dn(__filename);',
+    },
+  });
+  cpSync(join(REPO, 'src/ui/public'), join(APP, 'src/ui/public'), { recursive: true });
+  for (const f of ['LICENSE', 'README.md', '.env.example', 'local.config.example.json']) cpSync(join(REPO, f), join(APP, f));
+  cpSync(join(REPO, 'docs/USER_GUIDE.md'), join(APP, 'docs/USER_GUIDE.md'));
+  writeFileSync(join(APP, 'package.json'), JSON.stringify({ name: pkg.name, version: VERSION, type: 'module', private: true }, null, 2) + '\n');
+  console.log(`bundled ${entries.length} entries into ${APP}`);
+}
+
+/** Download a nodejs.org file into dist/cache and check it against SHASUMS256.txt. */
+async function nodeDist(file, ver) {
+  const cache = join(DIST, 'cache');
+  mkdirSync(cache, { recursive: true });
+  const base = `https://nodejs.org/dist/v${ver}`;
+  const sums = await (await fetch(`${base}/SHASUMS256.txt`)).text();
+  const want = sums.split('\n').find((l) => l.endsWith(`  ${file}`))?.split(' ')[0];
+  if (!want) throw new Error(`${file} not listed in ${base}/SHASUMS256.txt`);
+  const path = join(cache, file);
+  let buf = existsSync(path) ? readFileSync(path) : null;
+  if (!buf || createHash('sha256').update(buf).digest('hex') !== want) {
+    const r = await fetch(`${base}/${file}`);
+    if (!r.ok) throw new Error(`${base}/${file}: HTTP ${r.status}`);
+    buf = Buffer.from(await r.arrayBuffer());
+    writeFileSync(path, buf);
+  }
+  const got = createHash('sha256').update(buf).digest('hex');
+  if (got !== want) throw new Error(`checksum mismatch for ${file}: ${got} != ${want}`);
+  console.log(`node runtime ${file} sha256 ok`);
+  return path;
+}
+
+const LAUNCH_SH = `#!/bin/sh
+# arweave-test launcher: runs the bundled Node with the app's command dispatcher.
+DIR=$(dirname "$(readlink -f "$0")")
+exec "$DIR/node/bin/node" "$DIR/app/src/cli/main.mjs" "$@"
+`;
+const LAUNCH_CMD = '@echo off\r\nrem arweave-test launcher: runs the bundled Node with the app\'s command dispatcher.\r\n"%~dp0node\\node.exe" "%~dp0app\\src\\cli\\main.mjs" %*\r\n';
+
+async function packageFor(platform) {
+  if (!existsSync(join(APP, 'src/cli/main.mjs'))) await bundle();
+  const ver = (process.env.NODE_DIST_VERSION ?? process.versions.node).replace(/^v/, '');
+  const name = `arweave-test-${VERSION}-${platform}`;
+  const out = join(DIST, name);
+  rmSync(out, { recursive: true, force: true });
+  mkdirSync(out, { recursive: true });
+  cpSync(APP, join(out, 'app'), { recursive: true });
+  const tmp = join(DIST, 'cache', `extract-${platform}`);
+  rmSync(tmp, { recursive: true, force: true });
+  mkdirSync(tmp, { recursive: true });
+
+  if (platform === 'linux-x64') {
+    const file = `node-v${ver}-linux-x64.tar.xz`;
+    sh('tar', ['-xJf', await nodeDist(file, ver), '-C', tmp]);
+    const src = join(tmp, file.replace('.tar.xz', ''));
+    mkdirSync(join(out, 'node/bin'), { recursive: true });
+    cpSync(join(src, 'bin/node'), join(out, 'node/bin/node'));
+    cpSync(join(src, 'LICENSE'), join(out, 'node/LICENSE'));
+    writeFileSync(join(out, 'arweave-test'), LAUNCH_SH);
+    chmodSync(join(out, 'arweave-test'), 0o755);
+    chmodSync(join(out, 'node/bin/node'), 0o755);
+    writeFileSync(join(out, 'portable'), 'Data lives in ./data next to this file. Delete this file to use ~/arweave-test instead.\n');
+    sh('tar', ['-czf', join(DIST, `${name}.tar.gz`), '-C', DIST, name]);
+    console.log(`wrote dist/${name}.tar.gz`);
+    deb(out);
+  } else if (platform === 'win-x64') {
+    const file = `node-v${ver}-win-x64.zip`;
+    const zipFile = await nodeDist(file, ver);
+    // Not `tar`: on GitHub's Windows runners Git's GNU tar may come first in PATH, and it can't read zip.
+    if (process.platform === 'win32') sh('powershell', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${zipFile}' -DestinationPath '${tmp}' -Force`]);
+    else sh('unzip', ['-q', zipFile, '-d', tmp]);
+    const src = join(tmp, file.replace('.zip', ''));
+    mkdirSync(join(out, 'node'), { recursive: true });
+    cpSync(join(src, 'node.exe'), join(out, 'node/node.exe'));
+    cpSync(join(src, 'LICENSE'), join(out, 'node/LICENSE'));
+    writeFileSync(join(out, 'arweave-test.cmd'), LAUNCH_CMD);
+    writeFileSync(join(out, 'portable'), 'Data lives in .\\data next to this file. Delete this file to use %USERPROFILE%\\arweave-test instead.\r\n');
+    const zip = join(DIST, `${name}.zip`);
+    rmSync(zip, { force: true });
+    if (process.platform === 'win32') sh('powershell', ['-NoProfile', '-Command', `Compress-Archive -LiteralPath '${out}' -DestinationPath '${zip}'`]);
+    else sh('zip', ['-qr', zip, name], { cwd: DIST });
+    console.log(`wrote dist/${name}.zip`);
+  } else {
+    throw new Error(`unknown platform ${platform}; use linux-x64 or win-x64`);
+  }
+  rmSync(tmp, { recursive: true, force: true });
+}
+
+/** .deb: /opt/arweave-test (read-only, `installed` marker → data in ~/arweave-test) + /usr/bin/arweave-test. */
+function deb(portableDir) {
+  try { execFileSync('dpkg-deb', ['--version'], { stdio: 'ignore' }); } catch { console.log('dpkg-deb not found: skipping .deb'); return; }
+  const root = join(DIST, 'deb-root');
+  rmSync(root, { recursive: true, force: true });
+  const opt = join(root, 'opt/arweave-test');
+  mkdirSync(dirname(opt), { recursive: true });
+  cpSync(portableDir, opt, { recursive: true });
+  rmSync(join(opt, 'portable'));
+  writeFileSync(join(opt, 'installed'), 'Installed from the .deb: data lives in ~/arweave-test (ARWEAVE_TEST_HOME overrides).\n');
+  mkdirSync(join(root, 'usr/bin'), { recursive: true });
+  symlinkSync('/opt/arweave-test/arweave-test', join(root, 'usr/bin/arweave-test'));
+  mkdirSync(join(root, 'DEBIAN'));
+  const sizeKb = Math.ceil(Number(execFileSync('du', ['-sk', opt]).toString().split('\t')[0]));
+  writeFileSync(join(root, 'DEBIAN/control'), [
+    'Package: arweave-test',
+    `Version: ${VERSION.replace(/^v/, '')}`,
+    'Section: utils',
+    'Priority: optional',
+    'Architecture: amd64',
+    `Installed-Size: ${sizeKb}`,
+    `Maintainer: ${process.env.DEB_MAINTAINER ?? 'arweave-test maintainers'}`,
+    'Description: Store and find zk-STARK ballot proofs on Arweave (benchmark + tools)',
+    ' Bundles its own Node.js runtime. Run `arweave-test` for the command list.',
+    '',
+  ].join('\n'));
+  const file = join(DIST, `arweave-test_${VERSION}_amd64.deb`);
+  sh('chmod', ['-R', 'u=rwX,go=rX', join(root, 'opt'), join(root, 'DEBIAN')]); // no group/world-writable files, whatever the umask
+  sh('chmod', ['755', join(opt, 'arweave-test'), join(opt, 'node/bin/node')]);
+  sh('dpkg-deb', ['--root-owner-group', '--build', root, file]);
+  rmSync(root, { recursive: true, force: true });
+  console.log(`wrote dist/arweave-test_${VERSION}_amd64.deb`);
+}
+
+const [step, arg] = process.argv.slice(2);
+if (!step || step === 'bundle') await bundle();
+else if (step === 'package') await packageFor(arg);
+else throw new Error('usage: node scripts/build-release.mjs [bundle | package <linux-x64|win-x64>]');

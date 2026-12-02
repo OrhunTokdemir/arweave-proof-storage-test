@@ -1,5 +1,6 @@
 {
   "name": "arweave-test",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -14,7 +15,11 @@
     "sol-devnet": "node src/cli/sol-devnet.mjs",
     "turbo-ar": "node src/cli/turbo-ar.mjs",
     "ar-l1": "node src/cli/ar-l1.mjs",
-    "arlocal-test": "node src/cli/arlocal-test.mjs"
+    "arlocal-test": "node src/cli/arlocal-test.mjs",
+    "test:cli": "node --test src/test/cli.test.mjs",
+    "build": "node scripts/build-release.mjs",
+    "package:linux": "node scripts/build-release.mjs package linux-x64",
+    "package:win": "node scripts/build-release.mjs package win-x64"
   },
   "dependencies": {
     "@ardrive/turbo-sdk": "^2.2.0",
@@ -26,5 +31,8 @@
   },
   "engines": {
     "node": ">=24"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   }
 }

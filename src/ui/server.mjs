@@ -7,12 +7,12 @@ import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync, readdirSync, existsSync, createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { join, extname } from 'node:path';
+import { join, extname, basename } from 'node:path';
 import bs58 from 'bs58';
 import Arweave from 'arweave';
 import { Connection, PublicKey } from '@solana/web3.js';
 import { TurboFactory, developmentTurboConfiguration } from '@ardrive/turbo-sdk';
-import { root, ROOT } from '../lib/paths.mjs';
+import { root, ROOT, appRoot } from '../lib/paths.mjs';
 import { sha256 } from '../lib/common.mjs';
 import { loadWallet, loadSolanaKey, solanaAddress, solanaRpcUrl } from '../lib/wallet.mjs';
 import { MAIN } from '../bench/pricing.mjs';
@@ -21,14 +21,15 @@ import { realProofs, syntheticNullifier, REAL_MAX_EXP } from '../bench/datasets.
 import { retry, now, round } from '../bench/metrics.mjs';
 import { evmAddress, usdcBalance, makePayer } from '../bench/x402.mjs';
 import { perVoter, projection } from '../bench/report.mjs';
-import { runArgs, RUN_CAP_EXP } from './args.mjs';
+import { runArgs, RUN_CAP_EXP, AR_CAP_MAX } from './args.mjs';
+import { arWalletWinston, WINSTON_PER_AR } from '../lib/arpay.mjs';
 
 const PORT = Number(process.env.UI_PORT ?? 8787);
 const HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
 const ORIGINS = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`]);
-const PUBLIC = root('src/ui/public');
+const PUBLIC = appRoot('src/ui/public');
 const RESULTS = root('bench-results');
-const BENCH = root('src/cli/bench.mjs');
+const BENCH = appRoot('src/cli/bench.mjs');
 const SECRET = randomBytes(32); // signs confirm tokens; new on every server start
 
 // ---------------------------------------------------------------- helpers
@@ -93,7 +94,7 @@ function startJob(kind, args) {
   if (job?.status === 'running') throw Object.assign(new Error(`a ${job.kind} is already running`), { code: 409 });
   const j = { id: randomBytes(6).toString('hex'), kind, args, status: 'running', startedAt: new Date().toISOString() };
   logLine(`$ node src/cli/bench.mjs ${args.join(' ')}`, 'cmd');
-  const { child, done } = runBench(args, (tag, v) => { if (tag === 'dir') { j.dir = v.split('/').pop(); broadcast('job', jobView(j)); } if (tag === 'error') j.error = v; });
+  const { child, done } = runBench(args, (tag, v) => { if (tag === 'dir') { j.dir = basename(v); broadcast('job', jobView(j)); } if (tag === 'error') j.error = v; });
   j.child = child;
   job = j;
   broadcast('job', jobView(j));
@@ -137,6 +138,7 @@ async function wallets() {
   try {
     const jwk = loadWallet();
     out.arweave.address = await Arweave.init({}).wallets.jwkToAddress(jwk);
+    try { out.arweave.ar = (await R(() => arWalletWinston(jwk))) / WINSTON_PER_AR; } catch { out.arweave.ar = null; }
     const t = TurboFactory.authenticated({ privateKey: jwk, token: 'arweave', uploadServiceConfig: { url: MAIN.upload } });
     out.arweave.turboWinc = Number((await R(() => t.getBalance())).winc);
     try { out.arweave.freeBytes = (await R(() => t.getFreeStatus()))?.bytesRemaining ?? null; } catch { out.arweave.freeBytes = null; }
@@ -156,7 +158,7 @@ function listResults() {
     try {
       const r = JSON.parse(readFileSync(join(RESULTS, d, 'results.json'), 'utf8'));
       const exps = (r.runs ?? []).map((x) => x.exp);
-      const kind = r.runs?.length ? 'run' : r.topup ? 'topup' : r.predict?.length ? 'predict' : 'empty';
+      const kind = r.runs?.length ? 'run' : r.topup ? 'topup' : r.arTopups?.length ? 'topup-ar' : r.predict?.length ? 'predict' : 'empty';
       return {
         dir: d, kind, started: r.meta?.started, finished: r.meta?.finished ?? null, command: r.meta?.command,
         rows: r.runs?.length ?? 0, minExp: exps.length ? Math.min(...exps) : null, maxExp: exps.length ? Math.max(...exps) : null,
@@ -222,7 +224,8 @@ async function find(p) {
     payer = await makePayer({ maxUsdc: cap });
   }
   const t0 = now();
-  const ids = await findByReceipt(base, { owner, electionId: electionId || null, nullifier });
+  const stats = {}; // a mainnet 402 switches to the next mainnet gateway; recorded here
+  const ids = await findByReceipt(base, { owner, electionId: electionId || null, nullifier }, stats);
   const t1 = now();
   const out = { gateway: base, found: ids, findMs: round(t1 - t0, 0) };
   if (ids.length !== 1) {
@@ -231,7 +234,9 @@ async function find(p) {
         : 'no proof found for this receipt';
     return out;
   }
-  const pr = await fetchProof(base, ids[0], {}, payer?.fetch);
+  const pr = await fetchProof(base, ids[0], stats, payer?.fetch);
+  out.gateway = pr.gateway ?? base;
+  if (stats.paywalled) out.paymentAsked = stats.paywalled; // { gateway: what it asked }
   out.downloadMs = round(now() - t1, 0);
   out.totalMs = round(now() - t0, 0);
   out.indexId = ids[0];
@@ -349,9 +354,27 @@ async function route(req, res) {
   if (path === '/api/topup') {
     const sol = Number(p.sol);
     const saved = plans.get(String(p.token ?? ''));
-    if (!saved || saved.args[1] !== String(sol) || Date.now() - saved.at > 15 * 60_000) return bad(res, 'get a fresh quote and confirm it');
+    if (!saved || saved.args[0] !== 'topup' || saved.args[1] !== String(sol) || Date.now() - saved.at > 15 * 60_000) return bad(res, 'get a fresh quote and confirm it');
     plans.delete(p.token);
     return send(res, 200, { job: jobView(startJob('topup', ['topup', String(sol), '--yes'])) });
+  }
+  if (path === '/api/topup-ar/quote') {
+    const ar = Number(p.ar);
+    if (!(ar > 0 && ar <= AR_CAP_MAX)) return bad(res, `AR must be > 0 and ≤ ${AR_CAP_MAX}`);
+    if (job?.status === 'running') return bad(res, `a ${job.kind} is running`, 409);
+    const { done } = runBench(['topup-ar', String(ar)]);
+    const { tags } = await done;
+    if (!tags.quote) return bad(res, tags.error ?? 'quote failed; see the console');
+    const tk = token({ topupAr: ar });
+    plans.set(tk, { args: ['topup-ar', String(ar)], at: Date.now() });
+    return send(res, 200, { quote: tags.quote, token: tk });
+  }
+  if (path === '/api/topup-ar') {
+    const ar = Number(p.ar);
+    const saved = plans.get(String(p.token ?? ''));
+    if (!saved || saved.args[0] !== 'topup-ar' || saved.args[1] !== String(ar) || Date.now() - saved.at > 15 * 60_000) return bad(res, 'get a fresh quote and confirm it');
+    plans.delete(p.token);
+    return send(res, 200, { job: jobView(startJob('topup-ar', ['topup-ar', String(ar), '--yes'])) });
   }
   if (path === '/api/find') return send(res, 200, await find(p));
   return bad(res, 'not found', 404);

@@ -138,7 +138,7 @@ function onJob(j) {
     refreshLive();
   }
   if (was === 'running' && job.status !== 'running') {
-    if (job.kind === 'topup') loadWallets();
+    if (job.kind === 'topup' || job.kind === 'topup-ar') loadWallets();
     loadResults();
   }
 }
@@ -188,7 +188,8 @@ function renderResults(res, dir) {
       { h: 'Data sent', v: (r) => mbf(r.wireMB) }, { h: 'Upload time', v: (r) => secs(r.uploadMs) }, { h: 'Parallel', v: (r) => r.concurrency ?? '—' },
       { h: 'Rate-limit retries', v: (r) => (r._isTotal ? '' : nf(r.throttled ?? r.retries)) }, { h: 'Downloadable after', v: (r) => (r._isTotal ? '' : secs(r.lastAvailMs)) },
       { h: 'Cost (credits)', v: (r) => credits(r.chargedWinc) }, { h: 'vs predicted', v: (r) => (r._isTotal || !r.predictedWinc || r.chargedWinc == null ? '' : `${nf(Math.abs((r.chargedWinc - r.predictedWinc) / r.predictedWinc) < 5e-5 ? 0 : ((r.chargedWinc - r.predictedWinc) / r.predictedWinc) * 100, 2)} %`) },
-      { h: 'Devnet SOL', v: (r) => solf(r.sol) }, { h: 'Error', v: (r) => (r.error ? { text: r.error, cls: 'bad' } : ''), note: true },
+      { h: 'Devnet SOL', v: (r) => solf(r.sol) }, ...(runs.some((r) => r.arPaid != null) ? [{ h: 'AR paid', v: (r) => (r.arPaid == null ? '' : nf(r.arPaid, 6)) }] : []),
+      { h: 'Error', v: (r) => (r.error ? { text: r.error, cls: 'bad' } : ''), note: true },
     ], runs, { total: { _isTotal: true, n: null, ...tot } }));
   }
   const looked = runs.filter((r) => r.lookupN != null);
@@ -248,6 +249,14 @@ function renderResults(res, dir) {
       { h: 'SOL', v: (r) => solf(r.sol) }, { h: 'AR', v: (r) => (r.ar == null ? '—' : nf(r.ar, 4)) }, { h: 'Est. upload', v: (r) => secs(r.estUploadS * 1000) },
     ], res.predict));
   }
+  if (res.arTopups?.length) {
+    out.append(h('h3', {}, 'Mainnet top-ups with AR (real money)'));
+    if (res.meta?.arPay) out.append(h('p', { class: 'hint' }, `Spent ${nf(res.meta.arPay.spentAr, 6)} AR of the ${res.meta.arPay.capAr} AR cap.`));
+    out.append(table([
+      { h: 'Why', v: (t) => t.reason, l: true }, { h: 'AR sent', v: (t) => nf(t.ar, 6) }, { h: 'Credits received', v: (t) => (t.wincAfter == null ? 'not yet' : credits(t.wincAfter - t.wincBefore)) },
+      { h: 'Credited after', v: (t) => secs(t.creditedMs) }, { h: 'Arweave tx', v: (t) => t.txId ?? '—', mono: true, l: true },
+    ], res.arTopups));
+  }
   if (res.topup) {
     const t = res.topup;
     out.append(h('h3', {}, 'Top-up'));
@@ -291,12 +300,14 @@ function runParams() {
     minExp: Number(f.minExp.value), maxExp: Number(f.maxExp.value), concurrency: Number(f.concurrency.value),
     yesLarge: f.yesLarge.checked, permanent: f.permanent?.checked ?? false,
     pay402: f.pay402.checked, maxUsdc: Number(f.maxUsdc.value), notes: f.notes.value,
+    payAr: !$('#ar-pay').hidden && f.payAr.checked, maxAr: Number(f.maxAr.value),
   };
 }
 runForm.addEventListener('input', () => {
   planToken = null;
   $('#btn-start').disabled = true;
   $('#perm-row').hidden = !$('input[value="mainnet-free"]', runForm)?.checked;
+  $('#ar-pay').hidden = !$('input[value="mainnet-free"]', runForm)?.checked;
   const p = runParams();
   $('#size-hint').textContent = `${nf(2 ** p.minExp)} … ${nf(2 ** p.maxExp)} proofs of ≈ 120 KB each (real proofs up to 2^7, seeded synthetic above).`;
 });
@@ -327,6 +338,7 @@ function renderPlan(plan, error) {
     ], rows, { total: { _isTotal: true, method: '', n: null, ...tot } }),
     h('p', {}, `Needs ${credits(plan.need.dev)} test credits ≈ ${solf(plan.needSol)} devnet SOL; you have ${credits(plan.have.dev)}.`),
     h('p', {}, `Test-gateway download fee (x402) if every restore byte were charged: ≤ ${usdc(plan.x402MaxUsdc)} USDC — ${plan.pay402 ? `paying up to ${plan.maxUsdc} USDC` : 'not paid (recorded as “payment required”)'}.`),
+    plan.arNeeded || plan.payAr ? h('p', {}, `Mainnet: short ${nf(plan.arNeeded, 6)} AR of credits after the free tier (incl. 10% margin); your Arweave wallet has ${plan.arWallet == null ? '?' : nf(plan.arWallet, 6)} AR — ${plan.payAr ? `paying with AR up to ${plan.maxAr} AR` : 'not paying with AR'}.`) : '',
     error ? err(error) : h('p', { class: 'ok' }, '✓ Enough credits. Press “Start…” to confirm.'),
   );
 }
@@ -337,6 +349,7 @@ $('#btn-start').addEventListener('click', async () => {
     `Spends about ${credits(lastPlan.need.dev)} test credits ≈ ${solf(lastPlan.needSol)} devnet SOL.`,
     p.pay402 ? `May pay up to ${p.maxUsdc} USDC (Base Sepolia testnet) in download fees.` : 'Download fees are not paid.',
     p.methods.includes('mainnet-free') ? 'Includes PERMANENT public mainnet uploads.' : 'Nothing is uploaded to mainnet.',
+    ...(p.payAr ? [`May send up to ${p.maxAr} AR (REAL money) from your Arweave wallet to buy mainnet credits (≈ ${nf(lastPlan.arNeeded, 6)} AR predicted).`] : []),
   ], 'Start (spends credits)');
   if (!ok) return;
   try {
@@ -412,7 +425,8 @@ async function loadWallets() {
       { name: 'Solana (devnet)', addr: s.address, bal: s.sol == null ? '—' : `${solf(s.sol)} SOL`, note: s.error ?? 'pays Turbo test credits (top-up below)' },
       { name: 'Turbo test credits', addr: '', bal: s.turboWinc == null ? '—' : `${credits(s.turboWinc)} ≈ ${solf(s.turboWinc / s.wincPerSol)} SOL`, note: s.freeBytes != null ? `free tier left: ${nf(s.freeBytes)} bytes` : '' },
       { name: 'Publisher address (for Find)', addr: s.publisher, bal: '', note: 'what voters filter on when they search the test gateway' },
-      { name: 'Arweave (mainnet)', addr: a.address, bal: a.turboWinc == null ? '—' : `${credits(a.turboWinc)} credits`, note: a.error ?? (a.freeBytes != null ? `free tier left: ${nf(a.freeBytes)} bytes` : '') },
+      { name: 'Arweave wallet (mainnet)', addr: a.address, bal: a.ar == null ? '—' : `${nf(a.ar, 6)} AR`, note: a.error ?? 'pays mainnet credits (top-up below, or the Run tab option)' },
+      { name: 'Mainnet Turbo credits', addr: '', bal: a.turboWinc == null ? '—' : credits(a.turboWinc), note: a.freeBytes != null ? `free tier left: ${nf(a.freeBytes)} bytes` : '' },
       { name: 'EVM (Base Sepolia)', addr: e.address, bal: e.usdc == null ? '—' : `${usdc(e.usdc)} USDC`, note: e.error ?? 'pays x402 download fees (testnet)' },
     ];
     box.replaceChildren(table([
@@ -435,6 +449,21 @@ $('#topup-form').addEventListener('submit', async (e) => {
         if (!(await confirmDialog('Send devnet SOL?', [`Sends ${solf(sol)} devnet SOL from ${quote.address} to Turbo for ≈ ${credits(quote.winc)} test credits.`], 'Send'))) return;
         try { await api('/api/topup', { sol, token }); box.replaceChildren(h('p', { class: 'hint' }, '● Top-up running; see the console. Balances refresh when it ends.')); setConsole(true); } catch (ex) { box.append(err(ex.message)); }
       } }, 'Top up…'));
+  } catch (ex) { box.replaceChildren(err(ex.message)); }
+});
+
+$('#topup-ar-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const ar = Number(e.target.ar.value);
+  const box = $('#topup-ar-quote');
+  box.replaceChildren(h('p', { class: 'hint' }, 'Getting a quote…'));
+  try {
+    const { quote, token } = await api('/api/topup-ar/quote', { ar });
+    box.replaceChildren(h('p', {}, `${ar} AR → about ${credits(quote.winc)} mainnet credits. Your wallet has ${nf(quote.walletAr, 6)} AR.`),
+      quote.walletAr < ar ? err('Not enough AR in the wallet for this amount (plus the network fee).') : h('button', { type: 'button', class: 'danger', onclick: async () => {
+        if (!(await confirmDialog('Send real AR?', [`Sends ${ar} AR (real money) from your Arweave wallet to Turbo for ≈ ${credits(quote.winc)} mainnet credits.`, 'Credits appear after the Arweave transfer confirms (usually minutes).'], 'Send AR'))) return;
+        try { await api('/api/topup-ar', { ar, token }); box.replaceChildren(h('p', { class: 'hint' }, '● AR top-up running; see the console. Balances refresh when it ends.')); setConsole(true); } catch (ex) { box.append(err(ex.message)); }
+      } }, 'Top up with AR…'));
   } catch (ex) { box.replaceChildren(err(ex.message)); }
 });
 
@@ -504,6 +533,7 @@ findForm.addEventListener('submit', async (e) => {
       { h: 'Matches local original', v: () => (r.matchesLocal == null ? 'no local copy' : yesno(r.matchesLocal)) },
       ...(r.paidUsdc != null ? [{ h: 'x402 paid', v: () => `${usdc(r.paidUsdc)} USDC` }] : []),
     ], [r]),
+    r.paymentAsked ? h('p', { class: 'warn' }, `Served by ${r.gateway.replace('https://', '')}; switched because ${Object.entries(r.paymentAsked).map(([g, a]) => `${g.replace('https://', '')} asked for payment (${a})`).join(', ')}. Mainnet reads are never paid.`) : '',
     table([{ h: 'Index item', v: () => r.indexId, mono: true, l: true }, { h: 'SHA-256 of the proof', v: () => r.sha256, mono: true, l: true }], [r]),
     h('p', {}, h('a', { href: `/api/proof/${r.indexId}`, download: '' }, 'Download proof (.bin)')));
   } catch (ex) { box.replaceChildren(err(ex.message)); }

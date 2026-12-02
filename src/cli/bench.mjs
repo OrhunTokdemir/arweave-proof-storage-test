@@ -1,13 +1,14 @@
 // Benchmark every storage method over 2^k proofs. See README "Benchmark".
 //   node src/cli/bench.mjs predict [--min-exp 3] [--max-exp 16] [--concurrency 8]
-//   node src/cli/bench.mjs topup <SOL> [--yes]
+//   node src/cli/bench.mjs topup <SOL> [--yes]            devnet SOL → Turbo TEST credits
+//   node src/cli/bench.mjs topup-ar <AR> [--yes]          real AR → Turbo MAINNET credits (Arweave wallet)
 //   node src/cli/bench.mjs run --methods dev-chunked,mainnet-read[,arlocal,dev-batch] [--min-exp 3] [--max-exp 10] [--concurrency 8] [--notes "<text>"] [--yes]
-//   node src/cli/bench.mjs run --methods mainnet-free --mainnet --yes-permanent ...   (permanent, public, opt-in)
+//   node src/cli/bench.mjs run --methods mainnet-free --mainnet --yes-permanent [--pay-ar --max-ar <AR>] ...   (permanent, public, opt-in)
 //   node src/cli/bench.mjs report <results.json>
 //   node src/cli/bench.mjs status <results.json>
 // Keys come from .env via lib/wallet.mjs; only public addresses are ever printed.
 import { mkdirSync, writeFileSync, appendFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { TurboFactory, developmentTurboConfiguration } from '@ardrive/turbo-sdk';
 import { Connection, PublicKey, LAMPORTS_PER_SOL } from '@solana/web3.js';
 import { loadWallet, loadSolanaKey, solanaAddress, solanaRpcUrl } from '../lib/wallet.mjs';
@@ -17,6 +18,7 @@ import { pricingSnapshot, itemOverhead, MAIN, DEV } from '../bench/pricing.mjs';
 import { METHODS, SAMPLE_TAGS, DEFAULT_SPEED, predict, write, read, lookup, availability, confirmed, mainnetRead, mainnetLookup, GATEWAYS, proofIdOf } from '../bench/methods.mjs';
 import { now, rssSampler, sysInfo, mb, rate, round, pct, pollUntil, retry } from '../bench/metrics.mjs';
 import { makePayer, evmAddress } from '../bench/x402.mjs';
+import { makeArPayer, arWalletWinston, WINSTON_PER_AR } from '../lib/arpay.mjs';
 import { writeReports, printTable, PREDICT_COLS, RUN_COLS, READ_COLS, LOOKUP_COLS, MAINNET_LOOKUP_COLS } from '../bench/report.mjs';
 import { root } from '../lib/paths.mjs';
 
@@ -207,6 +209,13 @@ async function cmdRun() {
     const evm = evmAddress();
     if (evm.error) throw new Error(`x402: ${evm.error}`);
   }
+  // --pay-ar: the Arweave wallet buys mainnet Turbo credits when the plan needs more than the balance (capped).
+  const payAr = flag('pay-ar');
+  const maxAr = Number(opt('max-ar', NaN));
+  if (payAr) {
+    if (!(maxAr > 0)) throw new Error('--pay-ar needs --max-ar <cap in AR>, e.g. --max-ar 0.05');
+    if (!ids.some((id) => METHODS[id]?.env === 'main')) throw new Error('--pay-ar only pays mainnet uploads: add the mainnet-free method');
+  }
   const c = clients();
   if (ids.some((id) => METHODS[id]?.env === 'dev') && !c.devTurbo) throw new Error(`Solana key: ${c.solanaError}`);
   if (ids.some((id) => METHODS[id]?.env === 'main') && !c.mainTurbo) throw new Error(`Arweave key: ${c.arweaveError}`);
@@ -235,13 +244,23 @@ async function cmdRun() {
   const restoreBytes = plan.filter((p) => METHODS[p.method].env === 'dev').reduce((a, p) => a + p.payloadBytes, 0);
   const x402Max = round(restoreBytes * X402_USDC_PER_BYTE, 6);
   console.log(`Test-gateway download fee if every restore byte were charged: ≤ ${x402Max} USDC${pay402 ? `, paying up to ${maxUsdc} USDC (--pay-402)` : ' (not paid: 402s are recorded; add --pay-402 --max-usdc <cap> to pay)'}.`);
+  // Mainnet: credits missing after the free tier, the AR that would buy them (+10%), and the wallet's AR.
+  const mainShort = Math.max(0, need.main - (pricing.main.balanceWinc ?? 0));
+  const arNeeded = mainShort && pricing.main.wincPerAr ? round((mainShort * 1.1) / pricing.main.wincPerAr, 6) : 0;
+  let arWallet = null;
+  if (need.main > 0 && c.jwk) { try { arWallet = round((await arWalletWinston(c.jwk)) / WINSTON_PER_AR, 6); } catch (e) { console.log(`AR balance lookup failed: ${String(e?.message ?? e).slice(0, 160)}`); } }
+  if (need.main > 0) console.log(`Mainnet: needs ≈ ${need.main.toLocaleString()} winc after the free tier; credits ${pricing.main.balanceWinc?.toLocaleString() ?? '?'}; short ${mainShort.toLocaleString()} winc ≈ ${arNeeded} AR (+10%); wallet has ${arWallet ?? '?'} AR${payAr ? `; paying with AR up to ${maxAr} AR (--pay-ar)` : ''}.`);
   const verdict = need.dev > (pricing.dev.balanceWinc ?? 0) * 0.95 && need.dev > 0 ? 'not enough Turbo dev credits for this plan: top up first'
-    : need.main > (pricing.main.balanceWinc ?? 0) ? 'mainnet plan exceeds the free tier and there are no credits' : null;
+    : !mainShort ? null
+      : !payAr ? `mainnet plan needs ≈ ${arNeeded} AR of credits beyond the free tier: add --pay-ar --max-ar <cap> or run \`bench topup-ar <AR> --yes\` first`
+        : arNeeded > maxAr ? `mainnet plan needs ≈ ${arNeeded} AR, above --max-ar ${maxAr}`
+          : arWallet != null && arNeeded > arWallet ? `not enough AR in the Arweave wallet: needs ≈ ${arNeeded} AR, has ${arWallet} AR` : null;
   emit('plan', {
     methods: ids, minExp, maxExp, concurrency, pay402, maxUsdc: pay402 ? maxUsdc : null, rows: plan,
     need, have: { dev: pricing.dev.balanceWinc ?? null, main: pricing.main.balanceWinc ?? null },
     wincPerSol: pricing.dev.wincPerSol, usdPerWincDev: pricing.dev.usdPerWinc, needSol: round(need.dev / pricing.dev.wincPerSol, 6),
-    x402MaxUsdc: x402Max, error: verdict,
+    x402MaxUsdc: x402Max, payAr, maxAr: payAr ? maxAr : null, arNeeded, arWallet, wincPerAr: pricing.main.wincPerAr ?? null,
+    error: verdict,
   });
   if (verdict) throw new Error(verdict);
   if (!flag('yes')) { console.log('dry run; add --yes to upload'); return; }
@@ -253,6 +272,12 @@ async function cmdRun() {
   res.meta.overhead = overhead;
   res.meta.addresses = { solana: c.solanaAddress ?? null, evm: payer?.address ?? null };
   if (payer) res.meta.x402 = { capUsdc: maxUsdc, spentUsdc: 0, payments: 0 };
+  const arPayer = payAr ? makeArPayer({ turbo: c.mainTurbo, maxAr, walletWinston: () => arWalletWinston(c.jwk), log: (l) => console.log(l) }) : null;
+  const saveAr = () => { if (arPayer) { res.arTopups = arPayer.topups(); res.meta.arPay = { capAr: maxAr, spentAr: round(arPayer.spentAr(), 6) }; } };
+  if (arPayer && mainShort) {
+    // Before any upload: buy what the plan says is missing (+10%), and wait until Turbo credits it.
+    try { await arPayer.ensure(need.main, 'before the run: predicted mainnet cost'); } finally { saveAr(); save(); }
+  }
   const notes = cleanNotes(opt('notes', '')); // free text typed by the user (device, network); nothing is detected
   if (notes) res.meta.notes = notes;
   save();
@@ -292,7 +317,13 @@ async function cmdRun() {
           if (!up) throw new Error('ArLocal not running on :1984 (skipped)');
         }
         const before = await balances(c, m.env);
-        const w = await write(id, proofs, { ...c, concurrency: conc, electionId });
+        const arBefore = arPayer?.spentAr() ?? 0, arTopsBefore = arPayer?.topups().length ?? 0;
+        // Turbo still says "insufficient balance" mid-run: buy what the remaining items cost (within the cap).
+        const onInsufficient = arPayer && m.env === 'main'
+          ? (bytesLeft) => arPayer.ensure(Math.ceil(pricing.main.perByte * bytesLeft + pricing.main.perItem * Math.ceil(bytesLeft / 40_000)), `refill during ${id} 2^${exp}`)
+          : undefined;
+        const w = await write(id, proofs, { ...c, concurrency: conc, electionId, onInsufficient });
+        if (arPayer) { row.arPaid = round(arPayer.spentAr() - arBefore, 6); row.arTopups = arPayer.topups().length - arTopsBefore; saveAr(); }
         Object.assign(row, {
           items: w.items, payloadMB: mb(w.payload), wireMB: mb(w.wire), overheadPct: round(((w.wire - w.payload) / w.payload) * 100, 2),
           signMs: round(w.signMs, 0), uploadMs: round(w.ms, 0), uploadMBps: rate(w.wire, w.ms), itemsPerSec: round(w.items / (w.ms / 1000), 2),
@@ -340,7 +371,7 @@ async function cmdRun() {
 async function cmdReport() {
   const f = argv[1];
   const res = JSON.parse(readFileSync(f, 'utf8'));
-  const dir = f.replace(/\/results\.json$/, '');
+  const dir = dirname(f);
   writeReports(res, dir);
   console.log(`rewrote ${dir}/report.{md,html}, results.csv`);
 }
@@ -357,9 +388,33 @@ async function cmdStatus() {
   }
 }
 
-const commands = { predict: cmdPredict, topup: cmdTopup, run: cmdRun, report: cmdReport, status: cmdStatus };
+/** Manual: buy mainnet Turbo credits with real AR from the Arweave wallet. Without --yes: quote only. */
+async function cmdTopupAr() {
+  const ar = Number(argv[1]);
+  if (!(ar > 0)) throw new Error('usage: node src/cli/bench.mjs topup-ar <AR> [--yes]');
+  const c = clients();
+  if (!c.mainTurbo) throw new Error(`Arweave key: ${c.arweaveError}`);
+  const winston = Math.round(ar * WINSTON_PER_AR);
+  const [quote, walletW, credits] = await Promise.all([
+    retry(() => c.mainTurbo.getWincForToken({ tokenAmount: winston }), {}, { tries: 5 }),
+    arWalletWinston(c.jwk),
+    retry(() => c.mainTurbo.getBalance(), {}, { tries: 5 }),
+  ]);
+  const walletAr = round(walletW / WINSTON_PER_AR, 6);
+  console.log(`${ar} AR ≈ ${Number(quote.winc).toLocaleString()} winc of mainnet Turbo credits; wallet has ${walletAr} AR; credits now ${Number(credits.winc).toLocaleString()} winc`);
+  emit('quote', { ar, winc: Number(quote.winc), walletAr, creditsWinc: Number(credits.winc) });
+  if (!flag('yes')) { console.log('dry run; add --yes to send real AR'); return; }
+  const { res, dir, save } = newResults(`topup-ar ${ar}`);
+  const payer = makeArPayer({ turbo: c.mainTurbo, maxAr: ar, walletWinston: () => arWalletWinston(c.jwk), log: (l) => console.log(l) });
+  try { await payer.buy(ar); } finally {
+    res.arTopups = payer.topups(); res.meta.arPay = { capAr: ar, spentAr: round(payer.spentAr(), 6) }; res.meta.finished = new Date().toISOString(); save();
+  }
+  console.log(`saved ${dir}`);
+}
+
+const commands = { predict: cmdPredict, topup: cmdTopup, 'topup-ar': cmdTopupAr, run: cmdRun, report: cmdReport, status: cmdStatus };
 if (!commands[cmd]) {
-  console.log('usage: node src/cli/bench.mjs predict | topup <SOL> [--yes] | run --methods <list> [--yes] | report <results.json> | status <results.json>');
+  console.log('usage: node src/cli/bench.mjs predict | topup <SOL> [--yes] | topup-ar <AR> [--yes] | run --methods <list> [--pay-ar --max-ar <AR>] [--yes] | report <results.json> | status <results.json>');
   process.exit(1);
 }
 try {

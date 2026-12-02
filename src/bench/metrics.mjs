@@ -24,6 +24,20 @@ export async function pool(items, limit, fn) {
   return out;
 }
 
+// A status code standing alone ("HTTP 503", "Error: 429 Too Many"), never digits inside a port, URL or id.
+const CODE = (re) => new RegExp(`(?<![\\w.:/=-])(?:${re})(?![\\w.-])`);
+const THROTTLED_MSG = CODE('429');
+const SERVER_MSG = CODE('5\\d\\d');
+
+/** { throttled, transient } for an error: by its HTTP `status` when known, else by its message. */
+export function classifyError(e) {
+  const status = Number(e?.status ?? e?.statusCode ?? e?.response?.status);
+  if (Number.isInteger(status) && status >= 100) return { throttled: status === 429, transient: status === 429 || status >= 500 };
+  const msg = String(e?.message ?? e);
+  const throttled = THROTTLED_MSG.test(msg) || /Too Many Requests/i.test(msg);
+  return { throttled, transient: throttled || SERVER_MSG.test(msg) || /ECONNRESET|ETIMEDOUT|ECONNREFUSED|fetch failed|socket hang up|other side closed/i.test(msg) };
+}
+
 /**
  * Retry on throttling / transient errors with exponential backoff (capped at maxMs).
  * An error carrying `retryAfterMs` (from a Retry-After header) waits at least that long.
@@ -34,9 +48,7 @@ export async function retry(fn, stats, { tries = 6, baseMs = 500, maxMs = 30_000
     try {
       return await fn();
     } catch (e) {
-      const msg = String(e?.message ?? e);
-      const throttled = /429|Too Many/i.test(msg);
-      const transient = throttled || /5\d\d|ECONNRESET|ETIMEDOUT|fetch failed|socket/i.test(msg);
+      const { throttled, transient } = classifyError(e);
       if (!transient || attempt >= tries) throw e;
       stats.retries = (stats.retries ?? 0) + 1;
       if (throttled) stats.throttled = (stats.throttled ?? 0) + 1;

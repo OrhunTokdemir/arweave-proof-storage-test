@@ -50,6 +50,12 @@
         <label><input type="number" name="maxUsdc" value="0.05" min="0.001" max="5" step="0.001"> USDC per run</label>
         <p class="hint" id="x402-hint"></p>
       </fieldset>
+      <fieldset id="ar-pay" hidden>
+        <legend>Mainnet upload payment (real AR)</legend>
+        <p class="hint">Beyond Turbo's free tier, mainnet uploads need credits. Tick this to let the run buy the missing credits with AR from your Arweave wallet (the key in .env), before uploading and once more if Turbo still says the balance is short. Never more than the cap. AR is real money.</p>
+        <label class="check"><input type="checkbox" name="payAr"> Pay with the Arweave wallet, up to</label>
+        <label><input type="number" name="maxAr" value="0.05" min="0.0001" max="1" step="0.0001"> AR per run</label>
+      </fieldset>
       <fieldset>
         <legend>Run notes (optional)</legend>
         <label class="wide">Device, network, anything worth remembering. Typed by you; nothing is detected automatically.
@@ -89,6 +95,13 @@
       <button type="submit">Get quote (free)</button>
     </form>
     <div id="topup-quote"></div>
+    <h3>Top up mainnet Turbo credits with AR (real money)</h3>
+    <p class="hint">Sends AR from your Arweave wallet to Turbo. Credits appear after the Arweave transfer confirms (usually minutes). Needed for mainnet uploads beyond the free tier, unless the run pays by itself (Run tab).</p>
+    <form id="topup-ar-form" class="form inline">
+      <label>AR <input type="number" name="ar" value="0.01" min="0.0001" max="1" step="0.0001" required></label>
+      <button type="submit">Get quote (free)</button>
+    </form>
+    <div id="topup-ar-quote"></div>
   </section>
 
   <!-- ============================== FIND ============================== -->

@@ -7,11 +7,15 @@
 //   node scripts/build-release.mjs source
 //        GPL-3.0 corresponding source: dist/arweave-test-<version>-source.tar.gz (tracked repo files at HEAD, the exact
 //        source files of every bundled npm package, the separately shipped modules, BUILD.md).
-//   Env: NODE_DIST_VERSION (default: the Node running this script), DEB_MAINTAINER (default: generic).
+//   Env: NODE_DIST_VERSION (default: the Node running this script), DEB_MAINTAINER (default: generic),
+//        CHROME / REQUIRE_PDF=1 for the PDF user guide (scripts/render-guide.mjs).
+// Each package gets a double-clickable UI starter: start-ui.cmd (Windows), start-ui.sh + arweave-test-ui.desktop
+// (Linux tar.gz), and an app-menu entry (the .deb).
 // Licensing (see scripts/licenses.mjs and COPYING.md in the output): packages are GPL-3.0 as a whole because they
 // contain GPL-3.0 code; the project's own code stays MIT; the build fails on any unexpected third-party license.
 import { build } from 'esbuild';
 import { inventory, checkLicenses, copySeparateModules, writeLicenseFiles, EXTERNAL_SHIPPED } from './licenses.mjs';
+import { renderGuide } from './render-guide.mjs';
 import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, rmSync, readFileSync, writeFileSync, readdirSync, existsSync, chmodSync, symlinkSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
@@ -68,6 +72,8 @@ async function bundle() {
   for (const p of pkgs) counts[p.license] = (counts[p.license] ?? 0) + 1;
   console.log(`licenses ok: ${pkgs.length} third-party packages ${JSON.stringify(counts)}`);
   cpSync(join(REPO, 'docs/USER_GUIDE.md'), join(APP, 'docs/USER_GUIDE.md'));
+  renderGuide({ outDir: join(APP, 'docs') }); // USER_GUIDE.html (+ .pdf; packages move the PDF to their top level)
+  writeFileSync(join(APP, 'wait-ui.mjs'), WAIT_UI);
   writeFileSync(join(APP, 'package.json'), JSON.stringify({ name: pkg.name, version: VERSION, type: 'module', private: true }, null, 2) + '\n');
   console.log(`bundled ${entries.length} entries into ${APP}`);
 }
@@ -97,9 +103,82 @@ async function nodeDist(file, ver) {
 const LAUNCH_SH = `#!/bin/sh
 # arweave-test launcher: runs the bundled Node with the app's command dispatcher.
 DIR=$(dirname "$(readlink -f "$0")")
-exec "$DIR/node/bin/node" "$DIR/app/src/cli/main.mjs" "$@"
+exec "$DIR/node/bin/node" --disable-warning=DEP0040 "$DIR/app/src/cli/main.mjs" "$@"
 `;
-const LAUNCH_CMD = '@echo off\r\nrem arweave-test launcher: runs the bundled Node with the app\'s command dispatcher.\r\n"%~dp0node\\node.exe" "%~dp0app\\src\\cli\\main.mjs" %*\r\n';
+const LAUNCH_CMD = '@echo off\r\nrem arweave-test launcher: runs the bundled Node with the app\'s command dispatcher.\r\n"%~dp0node\\node.exe" --disable-warning=DEP0040 "%~dp0app\\src\\cli\\main.mjs" %*\r\n';
+
+// Waits until the UI answers on 127.0.0.1:<port>, then opens it in the default browser (exit 0); gives up after
+// 60 s (exit 1). Used by start-ui.*, so neither launcher needs shell tricks to wait.
+const WAIT_UI = `// Used by start-ui.sh / start-ui.cmd: opens the web UI in the browser once it answers (gives up after 60 s).
+import { spawn } from 'node:child_process';
+const port = Number(process.argv[2] || process.env.UI_PORT || 8787);
+const url = \`http://localhost:\${port}/\`;
+const until = Date.now() + 60_000;
+while (Date.now() < until) {
+  try {
+    await fetch(\`http://127.0.0.1:\${port}/\`, { signal: AbortSignal.timeout(2000) });
+    const [cmd, args] = process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+    const c = spawn(cmd, args, { stdio: 'ignore', detached: true, windowsHide: true });
+    c.on('error', () => console.log(\`Open \${url} in your browser.\`));
+    c.unref();
+    process.exit(0);
+  } catch { /* not up yet */ }
+  await new Promise((r) => setTimeout(r, 400));
+}
+process.exit(1);
+`;
+
+// Linux: double-click (or run) to start the UI and open it in the browser; closing the terminal stops it.
+const START_SH = `#!/bin/sh
+# Starts the arweave-test web UI and opens it in your browser. Close this window (or press Ctrl+C) to stop it.
+DIR=$(dirname "$(readlink -f "$0")")
+PORT=\${UI_PORT:-8787}
+export UI_PORT="$PORT"
+"$DIR/arweave-test" ui &
+PID=$!
+trap 'kill $PID 2>/dev/null' INT TERM HUP EXIT
+echo "Starting the web UI on http://localhost:$PORT ... close this window to stop it."
+"$DIR/node/bin/node" "$DIR/app/wait-ui.mjs" "$PORT" &
+wait $PID
+CODE=$?
+if [ "$CODE" -ne 0 ] && [ -t 0 ]; then echo "The UI stopped (exit $CODE). Press Enter to close."; read _; fi
+exit $CODE
+`;
+
+// Linux tar.gz: a launcher icon for file managers (%k = this file, so it works wherever the folder is extracted).
+// Exec follows the Desktop Entry quoting rules (checked with desktop-file-validate): in the file it reads
+//   Exec=sh -c "exec \\"\\$(dirname \\"\\$1\\")/start-ui.sh\\"" sh %k
+const DESKTOP_PORTABLE = `[Desktop Entry]
+Type=Application
+Name=arweave-test UI
+Comment=Start the proof storage bench web UI and open it in the browser
+Exec=sh -c "exec \\\\\"\\\\\$(dirname \\\\\"\\\\\$1\\\\\")/start-ui.sh\\\\\"" sh %k
+Terminal=true
+Categories=Utility;
+`;
+
+// .deb: an app-menu entry.
+const DESKTOP_DEB = `[Desktop Entry]
+Type=Application
+Name=arweave-test UI
+Comment=Start the proof storage bench web UI and open it in the browser
+Exec=/opt/arweave-test/start-ui.sh
+Terminal=true
+Categories=Utility;
+`;
+
+// Windows: double-click in Explorer. The UI runs in this window; a helper opens the browser once it answers.
+const START_CMD = [
+  '@echo off',
+  'rem Starts the arweave-test web UI and opens it in your browser. Close this window to stop it.',
+  'title arweave-test UI',
+  'if "%UI_PORT%"=="" set UI_PORT=8787',
+  'start "" /b "%~dp0node\\node.exe" "%~dp0app\\wait-ui.mjs" %UI_PORT%',
+  'echo Starting the web UI on http://localhost:%UI_PORT% ... close this window to stop it.',
+  'call "%~dp0arweave-test.cmd" ui',
+  'if errorlevel 1 pause',
+  '',
+].join('\r\n');
 
 async function packageFor(platform) {
   if (!existsSync(join(APP, 'src/cli/main.mjs'))) await bundle();
@@ -111,6 +190,10 @@ async function packageFor(platform) {
   cpSync(APP, join(out, 'app'), { recursive: true });
   cpSync(join(APP, 'LICENSE'), join(out, 'LICENSE'));
   cpSync(join(APP, 'COPYING.md'), join(out, 'COPYING.md'));
+  const pdf = join(out, 'app', 'docs', 'USER_GUIDE.pdf');
+  if (existsSync(pdf)) { cpSync(pdf, join(out, 'USER_GUIDE.pdf')); rmSync(pdf); }
+  else if (process.env.REQUIRE_PDF === '1') throw new Error('REQUIRE_PDF=1 but dist/app has no USER_GUIDE.pdf: rebuild with Chrome available');
+  else console.log('warning: no USER_GUIDE.pdf in dist/app (no Chrome at build time); the package ships only the HTML guide');
   const tmp = join(DIST, 'cache', `extract-${platform}`);
   rmSync(tmp, { recursive: true, force: true });
   mkdirSync(tmp, { recursive: true });
@@ -124,6 +207,10 @@ async function packageFor(platform) {
     cpSync(join(src, 'LICENSE'), join(out, 'node/LICENSE'));
     writeFileSync(join(out, 'arweave-test'), LAUNCH_SH);
     chmodSync(join(out, 'arweave-test'), 0o755);
+    writeFileSync(join(out, 'start-ui.sh'), START_SH);
+    chmodSync(join(out, 'start-ui.sh'), 0o755);
+    writeFileSync(join(out, 'arweave-test-ui.desktop'), DESKTOP_PORTABLE);
+    chmodSync(join(out, 'arweave-test-ui.desktop'), 0o755);
     chmodSync(join(out, 'node/bin/node'), 0o755);
     writeFileSync(join(out, 'portable'), 'Data lives in ./data next to this file. Delete this file to use ~/arweave-test instead.\n');
     sh('tar', ['-czf', join(DIST, `${name}.tar.gz`), '-C', DIST, name]);
@@ -140,6 +227,7 @@ async function packageFor(platform) {
     cpSync(join(src, 'node.exe'), join(out, 'node/node.exe'));
     cpSync(join(src, 'LICENSE'), join(out, 'node/LICENSE'));
     writeFileSync(join(out, 'arweave-test.cmd'), LAUNCH_CMD);
+    writeFileSync(join(out, 'start-ui.cmd'), START_CMD);
     writeFileSync(join(out, 'portable'), 'Data lives in .\\data next to this file. Delete this file to use %USERPROFILE%\\arweave-test instead.\r\n');
     const zip = join(DIST, `${name}.zip`);
     rmSync(zip, { force: true });
@@ -161,6 +249,9 @@ function deb(portableDir) {
   mkdirSync(dirname(opt), { recursive: true });
   cpSync(portableDir, opt, { recursive: true });
   rmSync(join(opt, 'portable'));
+  rmSync(join(opt, 'arweave-test-ui.desktop')); // the .deb has an app-menu entry instead
+  mkdirSync(join(root, 'usr/share/applications'), { recursive: true });
+  writeFileSync(join(root, 'usr/share/applications/arweave-test.desktop'), DESKTOP_DEB);
   writeFileSync(join(opt, 'installed'), 'Installed from the .deb: data lives in ~/arweave-test (ARWEAVE_TEST_HOME overrides).\n');
   mkdirSync(join(root, 'usr/bin'), { recursive: true });
   symlinkSync('/opt/arweave-test/arweave-test', join(root, 'usr/bin/arweave-test'));
@@ -184,7 +275,7 @@ function deb(portableDir) {
   ].join('\n'));
   const file = join(DIST, `arweave-test_${VERSION}_amd64.deb`);
   sh('chmod', ['-R', 'u=rwX,go=rX', join(root, 'opt'), join(root, 'usr/share'), join(root, 'DEBIAN')]); // no group/world-writable files, whatever the umask
-  sh('chmod', ['755', join(opt, 'arweave-test'), join(opt, 'node/bin/node')]);
+  sh('chmod', ['755', join(opt, 'arweave-test'), join(opt, 'start-ui.sh'), join(opt, 'node/bin/node')]);
   sh('dpkg-deb', ['--root-owner-group', '--build', root, file]);
   rmSync(root, { recursive: true, force: true });
   console.log(`wrote dist/arweave-test_${VERSION}_amd64.deb`);

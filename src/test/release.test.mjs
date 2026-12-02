@@ -61,3 +61,24 @@ test('no esbuild .LEGAL.txt leftovers (full texts replace them)', { skip }, () =
   const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (e.name === 'node_modules' ? [] : walk(join(d, e.name))) : [e.name]));
   assert.deepEqual(walk(join(APP, 'src')).filter((f) => f.endsWith('.LEGAL.txt')), []);
 });
+
+test('the user guide ships as HTML with working section anchors', { skip }, () => {
+  const html = read(join('docs', 'USER_GUIDE.html'));
+  assert.match(html, /^<!DOCTYPE html>/);
+  assert.match(html, /id="1-what-this-tool-is-for"/);
+  assert.match(html, /href="#1-what-this-tool-is-for"/);
+  assert.match(html, /@media print/);
+  assert.ok(existsSync(join(APP, 'wait-ui.mjs')));
+});
+
+// Inside an extracted or installed package (a `portable` / `installed` marker next to app/), not dist/app.
+const PKG = APP && dirname(APP);
+const inPackage = PKG && (existsSync(join(PKG, 'portable')) || existsSync(join(PKG, 'installed')));
+test('the package has a double-clickable UI starter for its platform', { skip: skip || (!inPackage && 'not inside a package') }, () => {
+  const win = existsSync(join(PKG, 'arweave-test.cmd'));
+  if (win) assert.ok(existsSync(join(PKG, 'start-ui.cmd')), 'start-ui.cmd');
+  else {
+    assert.ok(existsSync(join(PKG, 'start-ui.sh')), 'start-ui.sh');
+    if (existsSync(join(PKG, 'portable'))) assert.ok(existsSync(join(PKG, 'arweave-test-ui.desktop')), 'arweave-test-ui.desktop');
+  }
+});

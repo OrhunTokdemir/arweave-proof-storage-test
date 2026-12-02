@@ -92,33 +92,44 @@ contains its own Node.js runtime, so you don't need Node, npm or the source code
 and the other folders this guide mentions. Set `ARWEAVE_TEST_HOME` to use any other folder. Check a
 download against `SHA256SUMS.txt` from the same release (`sha256sum -c SHA256SUMS.txt --ignore-missing`).
 
+Every package has a **start-the-UI launcher** you can double-click. It starts the web UI and opens it in
+your browser. Keep its window open while you use the UI, and close the window to stop the UI. Then set up
+your wallets in the UI (next section). You don't need to edit any file.
+
+| Package | Double-click this | Or from a terminal |
+|---|---|---|
+| Windows `.zip` | `start-ui.cmd` | `arweave-test.cmd ui` |
+| Ubuntu `.tar.gz` | `arweave-test-ui` (`arweave-test-ui.desktop`), or `start-ui.sh` | `./start-ui.sh` or `./arweave-test ui` |
+| Ubuntu `.deb` | **arweave-test UI** in the app menu | `arweave-test ui` |
+
+The user guide comes with every package as `USER_GUIDE.pdf` next to the launcher. The **User guide**
+link in the UI opens it as a web page.
+
 **Ubuntu, portable:**
 
 ```bash
 tar -xzf arweave-test-<version>-linux-x64.tar.gz
 cd arweave-test-<version>-linux-x64
+./start-ui.sh                       # web UI on http://localhost:8787, opened in your browser
 ./arweave-test                      # command list + where the data folder is
-cp data/.env.example data/.env && chmod 600 data/.env   # then fill in the keys
-./arweave-test ui                   # web UI on http://127.0.0.1:8787
 ```
 
-The folder can live anywhere, including a USB stick. Delete the `portable` file to keep the data
-in `~/arweave-test` instead.
+In the Files app, the first double-click on `arweave-test-ui` asks you to **Allow Launching** (right-click
+→ Allow Launching). The folder can live anywhere, including a USB stick. Delete the `portable` file to keep
+the data in `~/arweave-test` instead.
 
 **Ubuntu, .deb:**
 
 ```bash
 sudo apt install ./arweave-test_<version>_amd64.deb
-arweave-test                         # creates ~/arweave-test with .env.example
-cp ~/arweave-test/.env.example ~/arweave-test/.env && chmod 600 ~/arweave-test/.env
-arweave-test ui
 ```
 
-Remove it with `sudo apt remove arweave-test`; your `~/arweave-test` folder stays.
+Then open **arweave-test UI** from the app menu (or run `arweave-test ui`). Data goes to `~/arweave-test`.
+Remove the package with `sudo apt remove arweave-test`; your `~/arweave-test` folder stays.
 
-**Windows:** unzip, open the folder in a terminal, and run `arweave-test.cmd` (the command list),
-then copy `data\.env.example` to `data\.env`, fill it in, and run `arweave-test.cmd ui`. The files
-aren't code-signed, so SmartScreen may warn on first run ("More info" → "Run anyway").
+**Windows:** unzip, open the folder, and double-click `start-ui.cmd`. The files aren't code-signed, so
+SmartScreen may warn on first run ("More info" → "Run anyway"). For the command list, run
+`arweave-test.cmd` in a terminal.
 
 **Commands in a release.** `arweave-test <command> [args]` replaces `npm run <script> -- [args]`
 everywhere in this guide:
@@ -144,8 +155,8 @@ git clone <repo-url>
 cd <repo-folder>
 npm install
 npm test                 # offline self-test, ~1 s, needs no keys or network
-cp .env.example .env
-chmod 600 .env           # keys must not be readable by other users
+npm run ui               # then set up the wallets in the UI (section 3, "Wallets")
+npm run guide            # optional: docs/USER_GUIDE.html (+ .pdf with Chrome), for the UI's User guide link
 ```
 
 ### Your mainnet proof (optional): `local.config.json`
@@ -167,10 +178,32 @@ cp local.config.example.json local.config.json
 Env vars `MAINNET_PUBLISHER`, `MAINNET_INDEX_TX` and `MAINNET_NULLIFIER` override the file. Without it,
 the mainnet steps are skipped with a note; everything else works.
 
+### Wallets: set them up in the UI
+
+Open the UI, go to **Wallets & credits** → **Wallets setup**, and fill in only what you need:
+
+- **Arweave key:** press **Import key file…** and pick your Arweave wallet's key file (the JSON file your
+  wallet app exports, for example from [arweave.app](https://arweave.app) or Wander). The browser reads it
+  and the UI saves its fields into `.env`. The address appears right away. The key file itself is left where
+  it is. Keep a backup of it: **Remove key** blanks the key in `.env`, and without the file the wallet
+  can't be recovered.
+- **Arweave address (watch-only):** without a key, enter an address to see its AR balance and mainnet
+  credits. Uploading and paying need the key.
+- **Solana private key**, **EVM private key** and the optional **RPC URLs:** paste them and press
+  **Save**. **Clear** removes one.
+
+Each row says where its value comes from: **saved in .env**, **from environment** (a variable set before
+the UI started; it wins over `.env`), or **not set**. Saved keys work at once, without a restart, and are
+never sent back to the page.
+
 ### The `.env` file
 
-All keys live in `.env` at the repo root. It's git-ignored, and the scripts never print keys, only
-public addresses. Fill in only what you need:
+Whatever you save in the UI goes into `.env` in your data folder: the repo root for a source checkout, or
+the data folder of a release (above). You can also create it from `.env.example` and edit it by hand.
+It's git-ignored, so neither keys nor addresses can be committed by accident. On Linux the UI saves it
+readable by you only (mode 600; run `chmod 600 .env` if you create it by hand). On Windows only your user
+folder protects it, so keep the data folder in your own user folder. The scripts never print keys, only
+public addresses. The variables:
 
 | Variable(s) | Needed for | How to get it |
 |---|---|---|
@@ -179,6 +212,9 @@ public addresses. Fill in only what you need:
 | `SOLANA_RPC_URL` | Optional | Leave it empty for the public devnet RPC (rate-limited). Helius, Alchemy and QuickNode URLs contain an API key, so keep them only in `.env`. |
 | `EVM_PRIVATE_KEY` | Optional: paying the test gateway's download fee (x402) | MetaMask → a **new, testnet-only** account → Account details → Show private key (`0x…`). Free test USDC: [faucet.circle.com](https://faucet.circle.com), pick **Base Sepolia**. No ETH is needed. |
 | `BASE_SEPOLIA_RPC_URL` | Optional | Defaults to `https://sepolia.base.org`. |
+| `ARWEAVE_WATCH_ADDRESS` | Optional: balances of an address without its key (watch-only) | Your Arweave address. |
+
+A variable set in the environment overrides the same one in `.env`.
 
 Check that the keys load with `npm run whoami` (Arweave address) and `npm run sol-devnet -- whoami`
 (Solana address, devnet SOL and test credits).
@@ -191,9 +227,9 @@ seeded synthetic proofs with the same size distribution and 64-hex pseudo-nullif
 
 ## 4. Quick start with the web UI
 
-1. Start the UI with `npm run ui`, then open **http://127.0.0.1:8787**. To use another port, run
-   `UI_PORT=8788 npm run ui`.
-2. **Wallets & credits** tab: check that your Solana address shows devnet SOL and test credits. If
+1. Start the UI: double-click the launcher of a release (section 3), or run `npm run ui` in a source
+   checkout and open **http://127.0.0.1:8787**. To use another port, set `UI_PORT=8788`.
+2. **Wallets & credits** tab: set up your keys in **Wallets setup** if you haven't yet (section 3). Check that your Solana address shows devnet SOL and test credits. If
    credits are low, enter an amount of SOL (for example 0.2), press **Get quote (free)**, then
    confirm.
 3. **Run** tab: keep the default methods (`dev-chunked` and `mainnet-read`) and pick the sizes, for
@@ -242,12 +278,16 @@ While a run is going, a status bar in the header shows it from every tab, with a
 
 ### Wallets & credits
 
-Public addresses and balances only:
+**Wallets setup** (top): import the Arweave key file, set a watch-only address, and save or clear the
+Solana and EVM keys and RPC URLs. Everything goes into `.env` in your data folder, whose path is shown on
+the card. Details are in section 3, "Wallets: set them up in the UI".
+
+**Balances** (below): public addresses and balances only.
 
 | Row | Meaning |
 |---|---|
 | Solana (devnet) | Address, devnet SOL, test credits, free test-tier bytes left, and the **publisher address** your test uploads carry. |
-| Arweave wallet (mainnet) | Address and its **AR** balance (real money; pays mainnet credits). |
+| Arweave wallet (mainnet) | Address and its **AR** balance (real money; pays mainnet credits). With only a watch-only address, the row is "Arweave address (watch-only)". |
 | Mainnet Turbo credits | Credits bought with AR, and free mainnet bytes left. |
 | EVM (Base Sepolia) | Address and test USDC, if `EVM_PRIVATE_KEY` is set. |
 
@@ -563,8 +603,11 @@ carries `Original-Sha256`.
 | "… above --max-ar" / "would exceed the cap" | The run would need more AR than the cap. Raise the cap yourself or pick smaller sizes. |
 | "sent but not credited within …" | The AR transfer was sent but Turbo hadn't credited it in time (slow confirmation). It's counted as spent; check the credits in Wallets a bit later; they normally arrive. `AR_TOPUP_TIMEOUT_S` sets the wait. |
 | "not enough Turbo credits for this upload" | Turbo refused a mainnet item and AR paying wasn't enabled. Top up or add `--pay-ar --max-ar`. |
-| "Solana key: …" / "Arweave key: …" | That key is missing or malformed in `.env`; check the layout in `.env.example`. |
-| x402 toggle greyed out | `EVM_PRIVATE_KEY` isn't set or isn't `0x` + 64 hex. Restart the UI after editing `.env`. |
+| "no Arweave key" / ".env is missing: …" | Set the key in **Wallets & credits → Wallets setup** (import the Arweave key file, or paste the Solana/EVM key), or fill in `.env` by hand (layout in `.env.example`). |
+| "not an Arweave key file" | The picked file isn't an Arweave wallet key (a JSON file with `"kty": "RSA"` and the fields `n`, `e`, `d`, `p`, `q`, `dp`, `dq`, `qi`). Export the key file from your wallet app again. |
+| A key saved in the UI is ignored ("from environment") | The same variable is set in your shell or system environment, and that wins. Unset it, or save it there. |
+| The launcher window closes or the browser doesn't open | Run `arweave-test ui` (Windows: `arweave-test.cmd ui`) in a terminal to see the error, then open http://localhost:8787 yourself. |
+| x402 toggle greyed out | `EVM_PRIVATE_KEY` isn't set or isn't `0x` + 64 hex. Keys saved in the UI work at once; after editing `.env` by hand, restart the UI. |
 | `EADDRINUSE 127.0.0.1:8787` | A UI is already running. Use it, stop it, or start another on `UI_PORT=8788 npm run ui`. |
 | Node crashes when started from an editor terminal | Editor-injected `LD_PRELOAD` addons. The UI strips it for its child processes; for the CLI, run `env -u LD_PRELOAD npm run bench -- …`. |
 | "bigint: Failed to load bindings, pure JS will be used" | Harmless warning from a dependency. |
@@ -577,9 +620,11 @@ carries `Original-Sha256`.
 - **Mainnet is permanent and public.** Anything uploaded there can never be deleted. The benchmark
   only uploads to the test service unless you pass `--mainnet --yes-permanent` (or tick
   "permanent" in the UI).
-- **Keys stay in `.env`.** It's git-ignored and should be `chmod 600`. The scripts never print
-  keys; the UI never sends them to the page. Use separate test-only accounts for devnet SOL and
-  test USDC.
+- **Keys stay in `.env`** in your data folder, whether you save them in the UI or by hand. It's
+  git-ignored. On Linux the UI writes it as mode 600 (owner only). On Windows only your user folder
+  protects it. The scripts never print keys, and the UI never sends them back to the page: the key
+  endpoints accept requests from this computer only and reply with public addresses and "set / not
+  set" only. Use separate test-only accounts for devnet SOL and test USDC.
 - **The UI is local only.** It listens on 127.0.0.1 and refuses other hostnames and cross-site
   requests. Spending actions need a fresh dry run and an explicit confirmation.
 - **Spending is opt-in.** Every command that spends or publishes needs an explicit flag (see the

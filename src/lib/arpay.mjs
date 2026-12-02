@@ -9,7 +9,11 @@ const BUFFER = 1.1;
 
 /** AR balance (as winston) of the wallet behind a JWK, from arweave.net. */
 export async function arWalletWinston(jwk, arweave = Arweave.init({ host: 'arweave.net', port: 443, protocol: 'https' })) {
-  const address = await arweave.wallets.jwkToAddress(jwk);
+  return arAddressWinston(await arweave.wallets.jwkToAddress(jwk), arweave);
+}
+
+/** AR balance of any address, in winston (read-only; used for watch-only addresses). */
+export async function arAddressWinston(address, arweave = Arweave.init({ host: 'arweave.net', port: 443, protocol: 'https' })) {
   return Number(await arweave.wallets.getBalance(address));
 }
 

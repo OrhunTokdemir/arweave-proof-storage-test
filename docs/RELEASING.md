@@ -26,6 +26,10 @@ The release job fails, and nothing is published, if the tag doesn't equal `v` + 
    npm run package:win          # dist/*.zip (cross-builds from Linux; needs unzip and zip)
    ```
 
+   The build prints the user guide to PDF with headless Chrome, Chromium or Edge (found on `PATH`, or set
+   `CHROME=<path>`). Without one it writes only the HTML guide and warns. The release workflow sets
+   `REQUIRE_PDF=1`, which turns that warning into an error, so published packages always have the PDF.
+
 3. Push the commit, then the tag:
 
    ```bash
@@ -45,8 +49,15 @@ To try the whole pipeline without publishing, run **Release** by hand from the A
 ## What a package contains
 
 - `app/`: the esbuild bundle (`src/cli/*.mjs`, `src/ui/server.mjs`, shared `src/chunks/`), the UI's
-  `public/` files, README, user guide, `.env.example`, `local.config.example.json`, the license files below,
-  and `node_modules/` holding only the separately shipped LGPL module and its dependencies. About 8 MB.
+  `public/` files, README, the user guide (`docs/USER_GUIDE.md` and the rendered `docs/USER_GUIDE.html`,
+  which the UI serves at `/guide`), `wait-ui.mjs` (used by the launchers), `.env.example`,
+  `local.config.example.json`, the license files below, and `node_modules/` holding only the separately
+  shipped LGPL module and its dependencies. About 8 MB.
+- `USER_GUIDE.pdf`: the user guide, printed by `scripts/render-guide.mjs`.
+- **UI launchers you can double-click**, each starting the UI and opening the browser once it answers:
+  - `start-ui.cmd` (Windows);
+  - `start-ui.sh` and `arweave-test-ui.desktop` (Linux tar.gz);
+  - the .deb has `/opt/arweave-test/start-ui.sh` and an app-menu entry, `/usr/share/applications/arweave-test.desktop`.
 - `node/`: the official Node.js runtime of the version that built it (checked against nodejs.org's
   `SHASUMS256.txt`), with its LICENSE.
 - `arweave-test` (Linux) or `arweave-test.cmd` (Windows): the launcher, which calls `app/src/cli/main.mjs`.
@@ -55,6 +66,14 @@ To try the whole pipeline without publishing, run **Release** by hand from the A
 
 Optional native add-ons (`bufferutil`, `utf-8-validate`, and `bigint-buffer`'s compiled part) aren't shipped;
 the code that uses them falls back to pure JS, exactly as when you run from source without building them.
+
+## Dependency advisories
+
+`npm audit` lists many advisories. Most are in wallet-UI packages that `x402-fetch` pulls in (wagmi,
+walletconnect, metamask), which never reach the bundle. To see what actually ships, compare the audit list with
+`dist/app/third-party.json`. `overrides` in `package.json` pin patched versions of `ws`, `elliptic` and `secp256k1`
+within their majors. Remove an override once the dependencies require that version themselves. Don't run
+`npm audit fix --force`: it "fixes" by installing much older versions of turbo-sdk, viem and x402-fetch.
 
 ## Licensing of release packages
 

@@ -26,7 +26,15 @@ All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.e
     throws on any mismatch);
   - `cleanNotes` (run notes: control characters stripped, ≤ 500 characters).
 - `src/lib/wallet.mjs`: `loadWallet()` returns the JWK from `.env` (vars `KTY N E D P Q DP DQ QI`)
-  or from `WALLET=<path>`. Errors name missing variables only, never values.
+  or from `WALLET=<path>`. Errors name missing variables only, never values. `loadEnv()` records which
+  variables were set before `.env` loaded (`keySource()`: `environment` beats `.env`); `applySaved()` makes a UI
+  save visible in this process without a restart.
+- `src/lib/envfile.mjs`: the UI's Wallets setup writes keys into `<data>/.env`, the only key store (no other key
+  files). `updateEnv` rewrites only the named `KEY=` lines (comments and other lines are kept), starts from
+  `.env.example` if there's no `.env`, and saves through temp + rename with mode 0600. Also `importArweaveJwk`
+  (validates the RSA JWK, returns the address), `removeArweave`, `saveKeys` (camelCase fields, each validated,
+  `''` clears, watch-only address = `ARWEAVE_WATCH_ADDRESS`) and `keyStatus()` (set/source only, never a value).
+  Tested in `src/test/envfile.test.mjs`.
 - `src/cli/prepare.mjs`: offline; `uncompressed-ballots/*.bin` → `out/<proofId>/{chunk-<i>.bin,index.json}`
   with a round-trip self-check. It **skips proofs that have `out/<proofId>/upload.json`**, so tx
   records are never wiped.
@@ -88,6 +96,11 @@ All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.e
 - `scripts/build-release.mjs`: `bundle` (esbuild → `dist/app`, same `src/cli`, `src/ui` depth so `APP_ROOT`
   resolves; chunks in `src/chunks/`), `package linux-x64|win-x64` (official Node runtime verified against
   SHASUMS256.txt, launchers, marker, tar.gz/.zip, .deb via dpkg-deb). `dist/` is git-ignored.
+- `scripts/render-guide.mjs`: `docs/USER_GUIDE.md` → self-contained `USER_GUIDE.html` (marked, GitHub-style
+  heading ids, print CSS) + `USER_GUIDE.pdf` via headless Chrome (`CHROME`; `REQUIRE_PDF=1` fails without one).
+  `npm run guide` writes them into `docs/` (git-ignored); `build` renders into `dist/app/docs/`, and packages
+  move the PDF to the top level. Launchers: `start-ui.cmd`, `start-ui.sh`, `arweave-test-ui.desktop`, and
+  the .deb's menu entry, all using `app/wait-ui.mjs` (`WAIT_UI`, `START_*`, `DESKTOP_*` in build-release.mjs).
 - `scripts/licenses.mjs`: release licensing.
   - `inventory()` lists packages from esbuild's metafile, plus `EXTERNAL_SHIPPED` (rpc-websockets, LGPL, copied
     unbundled into `app/node_modules` with its deps).
@@ -111,7 +124,10 @@ All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.e
     `/api/topup-ar/quote`, `/api/topup-ar` (real AR; quote token like the devnet top-up, ≤ `AR_CAP_MAX` = 1 AR),
     `/api/results[/<dir>]` (adds `perVoter`, `projection`, `hasReceipts`),
     `/api/results/<dir>/receipts?offset&limit&q&exp` (paged, streamed), `/reports/<dir>/{report.html,receipts.csv}`,
-    `/api/find`, `/api/proof/<indexId>`, `/api/events` (SSE console).
+    `/api/find`, `/api/proof/<indexId>`, `/api/events` (SSE console), `/guide` (`app/docs/USER_GUIDE.html`).
+  - Key endpoints (loopback only): `GET /api/keys/status`, `POST /api/keys/arweave` `{ jwk }` (≤ 64 KB),
+    `DELETE /api/keys/arweave`, `POST /api/keys` (patch). `wallets()` shows watch-only balances for
+    `ARWEAVE_WATCH_ADDRESS` when there's no Arweave key.
   - Jobs run `src/cli/bench.mjs … --json` as a child process, which prints
     `@@plan/@@quote/@@dir/@@error` lines. One job at a time.
 
@@ -133,9 +149,10 @@ All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.e
 - **NEVER, under any circumstances, look inside `.env`.** Do not open, read, cat, head, grep,
   source, diff, copy, print or summarize it, or any `.env.*`, wallet or key file. That includes
   indirect access (`printenv` after loading it, logging `process.env`) and debugging a missing
-  variable. Learn its layout only from `.env.example`. Only `src/lib/wallet.mjs` loads it at runtime,
-  and scripts may print public addresses only, never values. If a key seems wrong, ask the user
-  to check it.
+  variable. Learn its layout only from `.env.example`. Only `src/lib/wallet.mjs` loads it at runtime, and
+  only `src/lib/envfile.mjs` writes it (the UI's Wallets setup). Scripts may print public addresses only, never
+  values. Tests use throwaway data folders (`ARWEAVE_TEST_HOME`) and generated keys. If a key seems wrong,
+  ask the user to check it.
 - **Uploads are public, permanent and cannot be undone.** Ask the user before every run of
   `upload.mjs`. Never pass `--allow-paid` unless the user explicitly asks.
 - **Never pass `--yes` to `ar-l1.mjs upload` or `turbo-ar.mjs topup`**, and never run
@@ -151,7 +168,9 @@ All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.e
 - **The UI must stay local and key-free:**
   - listen on 127.0.0.1 only;
   - keep the Host/Origin checks;
-  - never send key material or `.env` values to the page;
+  - never send key material or `.env` values to the page: the `/api/keys*` endpoints accept loopback
+    requests only, reply with addresses and set/not-set only, never echo or log a key, and must not quote
+    request bodies in errors;
   - never start an upload or top-up without a confirm token from a matching dry run.
 - Do not enable npm git dependencies to install `arlocal`; the block is intentional.
 - **Mainnet only** for `upload.mjs` (the dev service is only for `sol-devnet.mjs`). Do not point `UPLOAD_URL` at the ar.io testnet/sandbox: that data is not

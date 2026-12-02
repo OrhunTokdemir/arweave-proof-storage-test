@@ -20,6 +20,7 @@
     <button role="tab" data-tab="find">Find a proof</button>
   </nav>
   <div id="jobbar" class="jobbar" hidden></div>
+  <a class="guide-link" href="/guide" target="_blank" rel="noopener">User guide</a>
   <label class="theme">Theme
     <select id="theme"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select>
   </label>
@@ -86,7 +87,46 @@
   <!-- ============================== WALLETS ============================== -->
   <section id="tab-wallets" class="tab" hidden>
     <h2>Wallets &amp; credits</h2>
-    <p class="hint">Public addresses and balances only. Keys stay in <code>.env</code> on this computer and never reach this page.</p>
+    <section class="card" id="keys-card" aria-labelledby="keys-title">
+      <h3 id="keys-title">Wallets setup</h3>
+      <p class="hint">Keys are saved in <code>.env</code> in your data folder on this computer and never come back to this page. You can also edit that file by hand (layout: <code>.env.example</code>).</p>
+      <p class="hint" id="keys-file"></p>
+      <div class="keyrow">
+        <div class="keyname">Arweave key <span class="badge" id="badge-arweave"></span></div>
+        <div class="keyctl">
+          <label class="filebtn"><input type="file" id="ar-file" accept=".json,application/json"> Import key file…</label>
+          <button type="button" id="ar-remove" class="danger">Remove key</button>
+          <span class="mono" id="ar-address"></span>
+        </div>
+        <p class="hint">Your Arweave wallet's key file (a JSON file, for example the one the wallet app exported). It is read in this browser and saved to <code>.env</code>; the file itself is left where it is.</p>
+      </div>
+      <form class="keyrow" data-field="watchAddress">
+        <div class="keyname">Arweave address (watch-only) <span class="badge"></span></div>
+        <div class="keyctl"><input type="text" name="v" placeholder="43-character address" autocomplete="off" spellcheck="false" size="46"> <button type="submit">Save</button> <button type="button" class="clear">Clear</button></div>
+        <p class="hint">Without a key, shows the balances of this address. Import the key to upload.</p>
+      </form>
+      <form class="keyrow" data-field="solanaPrivateKey">
+        <div class="keyname">Solana private key <span class="badge"></span></div>
+        <div class="keyctl"><input type="password" name="v" placeholder="base58 (Phantom: Show Private Key)" autocomplete="off" size="46"> <button type="submit">Save</button> <button type="button" class="clear">Clear</button></div>
+        <p class="hint">Pays Turbo test credits with devnet SOL. Use an account that only holds devnet SOL.</p>
+      </form>
+      <form class="keyrow" data-field="solanaRpcUrl">
+        <div class="keyname">Solana RPC URL (optional) <span class="badge"></span></div>
+        <div class="keyctl"><input type="password" name="v" placeholder="https://api.devnet.solana.com" autocomplete="off" size="46"> <button type="submit">Save</button> <button type="button" class="clear">Clear</button></div>
+      </form>
+      <form class="keyrow" data-field="evmPrivateKey">
+        <div class="keyname">EVM private key (optional) <span class="badge"></span></div>
+        <div class="keyctl"><input type="password" name="v" placeholder="0x + 64 hex" autocomplete="off" size="46"> <button type="submit">Save</button> <button type="button" class="clear">Clear</button></div>
+        <p class="hint">Only pays x402 download fees with testnet USDC on Base Sepolia. Use a fresh testnet-only account.</p>
+      </form>
+      <form class="keyrow" data-field="baseSepoliaRpcUrl">
+        <div class="keyname">Base Sepolia RPC URL (optional) <span class="badge"></span></div>
+        <div class="keyctl"><input type="password" name="v" placeholder="https://sepolia.base.org" autocomplete="off" size="46"> <button type="submit">Save</button> <button type="button" class="clear">Clear</button></div>
+      </form>
+      <div id="keys-msg" aria-live="polite"></div>
+    </section>
+    <h3>Balances</h3>
+    <p class="hint">Public addresses and balances only.</p>
     <div class="actions"><button type="button" id="btn-refresh-wallets">Refresh</button></div>
     <div id="wallets"></div>
     <h3>Top up Turbo test credits with devnet SOL</h3>

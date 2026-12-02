@@ -2,6 +2,8 @@
 // Plain node:http, no framework. Listens on 127.0.0.1 only and rejects foreign Host/Origin headers
 // (DNS rebinding, cross-site requests). Keys stay in this process: the page only ever gets public addresses.
 // Uploads and top-ups run the bench CLI as a child process, and only after a dry run whose confirm token matches.
+// The Wallets setup card saves keys into <data>/.env (src/lib/envfile.mjs): /api/keys* accept loopback requests only,
+// never echo a key back and never log one.
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -22,7 +24,8 @@ import { retry, now, round } from '../bench/metrics.mjs';
 import { evmAddress, usdcBalance, makePayer } from '../bench/x402.mjs';
 import { perVoter, projection } from '../bench/report.mjs';
 import { runArgs, RUN_CAP_EXP, AR_CAP_MAX } from './args.mjs';
-import { arWalletWinston, WINSTON_PER_AR } from '../lib/arpay.mjs';
+import { arWalletWinston, arAddressWinston, WINSTON_PER_AR } from '../lib/arpay.mjs';
+import { importArweaveJwk, removeArweave, saveKeys, keyStatus } from '../lib/envfile.mjs';
 
 const PORT = Number(process.env.UI_PORT ?? 8787);
 const HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
@@ -38,11 +41,13 @@ const send = (res, code, body, type = 'application/json; charset=utf-8') => {
   res.end(type.startsWith('application/json') ? JSON.stringify(body) : body);
 };
 const bad = (res, msg, code = 400) => send(res, code, { error: msg });
-async function body(req) {
+async function body(req, max = 100_000) {
   let s = '';
-  for await (const c of req) { s += c; if (s.length > 100_000) throw new Error('body too large'); }
-  return s ? JSON.parse(s) : {};
+  for await (const c of req) { s += c; if (s.length > max) throw new Error('body too large'); }
+  // Generic message: JSON.parse errors quote the input, which may be key material.
+  try { return s ? JSON.parse(s) : {}; } catch { throw new Error('invalid JSON'); }
 }
+const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 const publisherOf = (solAddr) => createHash('sha256').update(bs58.decode(solAddr)).digest('base64url');
 const token = (obj) => createHash('sha256').update(SECRET).update(JSON.stringify(obj)).digest('hex');
 const DIR_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9-]+Z$/;
@@ -135,14 +140,23 @@ async function wallets() {
     out.solana.wincPerSol = Number((await R(() => t.getWincForToken({ tokenAmount: 1e9 }))).winc);
     try { out.solana.freeBytes = (await R(() => t.getFreeStatus()))?.bytesRemaining ?? null; } catch { out.solana.freeBytes = null; }
   } catch (e) { out.solana.error = String(e.message ?? e); }
-  try {
-    const jwk = loadWallet();
-    out.arweave.address = await Arweave.init({}).wallets.jwkToAddress(jwk);
-    try { out.arweave.ar = (await R(() => arWalletWinston(jwk))) / WINSTON_PER_AR; } catch { out.arweave.ar = null; }
-    const t = TurboFactory.authenticated({ privateKey: jwk, token: 'arweave', uploadServiceConfig: { url: MAIN.upload } });
-    out.arweave.turboWinc = Number((await R(() => t.getBalance())).winc);
-    try { out.arweave.freeBytes = (await R(() => t.getFreeStatus()))?.bytesRemaining ?? null; } catch { out.arweave.freeBytes = null; }
-  } catch (e) { out.arweave.error = String(e.message ?? e); }
+  let jwk = null;
+  try { jwk = loadWallet(); } catch (e) { out.arweave.error = String(e.message ?? e); }
+  const watch = process.env.ARWEAVE_WATCH_ADDRESS?.trim();
+  if (jwk) {
+    try {
+      out.arweave.address = await Arweave.init({}).wallets.jwkToAddress(jwk);
+      try { out.arweave.ar = (await R(() => arWalletWinston(jwk))) / WINSTON_PER_AR; } catch { out.arweave.ar = null; }
+      const t = TurboFactory.authenticated({ privateKey: jwk, token: 'arweave', uploadServiceConfig: { url: MAIN.upload } });
+      out.arweave.turboWinc = Number((await R(() => t.getBalance())).winc);
+      try { out.arweave.freeBytes = (await R(() => t.getFreeStatus()))?.bytesRemaining ?? null; } catch { out.arweave.freeBytes = null; }
+    } catch (e) { out.arweave.error = String(e.message ?? e); }
+  } else if (watch && /^[A-Za-z0-9_-]{43}$/.test(watch)) {
+    // Watch-only: balances of an address without its key. Nothing can be uploaded or paid from here.
+    out.arweave = { address: watch, watchOnly: true, note: 'watch-only: import the key to upload' };
+    try { out.arweave.ar = (await R(() => arAddressWinston(watch))) / WINSTON_PER_AR; } catch { out.arweave.ar = null; }
+    try { out.arweave.turboWinc = Number((await R(() => TurboFactory.unauthenticated({ uploadServiceConfig: { url: MAIN.upload } }).getBalance(watch))).winc); } catch { out.arweave.turboWinc = null; }
+  }
   const evm = evmAddress();
   if (evm.error) out.evm.error = evm.error;
   else {
@@ -283,6 +297,27 @@ async function route(req, res) {
     });
   }
   if (M === 'GET' && path === '/api/wallets') return send(res, 200, await wallets());
+  if (M === 'GET' && path === '/guide') {
+    const f = appRoot('docs', 'USER_GUIDE.html');
+    if (!existsSync(f)) return send(res, 404, 'The user guide is not rendered here. Run: npm run guide', 'text/plain; charset=utf-8');
+    return send(res, 200, readFileSync(f), TYPES['.html']);
+  }
+  if (path.startsWith('/api/keys')) {
+    // Key endpoints: this machine only (on top of the Host/Origin checks); responses never contain a key.
+    if (!LOOPBACK.has(req.socket.remoteAddress)) return bad(res, 'forbidden', 403);
+    if (M === 'GET' && path === '/api/keys/status') return send(res, 200, keyStatus());
+    if (M === 'DELETE' && path === '/api/keys/arweave') { removeArweave(); return send(res, 200, { ok: true, status: keyStatus() }); }
+    if (M === 'POST' && path === '/api/keys/arweave') {
+      const p = await body(req, 64 * 1024);
+      const { address } = importArweaveJwk(p.jwk);
+      return send(res, 200, { ok: true, address, status: keyStatus() });
+    }
+    if (M === 'POST' && path === '/api/keys') {
+      saveKeys(await body(req, 16 * 1024));
+      return send(res, 200, { ok: true, status: keyStatus() });
+    }
+    return bad(res, 'not found', 404);
+  }
   if (M === 'GET' && path === '/api/job') {
     let results = null;
     if (job?.dir && existsSync(join(RESULTS, job.dir, 'results.json'))) results = JSON.parse(readFileSync(join(RESULTS, job.dir, 'results.json'), 'utf8'));

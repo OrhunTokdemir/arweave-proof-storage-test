@@ -52,8 +52,12 @@ jobs:
           fi
       - run: npm ci
       - run: npm run build
+        env:
+          REQUIRE_PDF: '1' # the user guide PDF is printed with the runner's Chrome
       - name: Package tar.gz + deb
         run: npm run package:linux
+        env:
+          REQUIRE_PDF: '1'
       - name: Corresponding source (GPL-3.0)
         run: npm run source
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -89,6 +93,8 @@ jobs:
         run: |
           CLI_APP=/opt/arweave-test/app /opt/arweave-test/node/bin/node --test src/test/cli.test.mjs src/test/release.test.mjs
           grep -q "GNU General Public License v3.0" /usr/share/doc/arweave-test/copyright
+          test -x /opt/arweave-test/start-ui.sh && test -f /opt/arweave-test/USER_GUIDE.pdf
+          grep -q '^Exec=/opt/arweave-test/start-ui.sh$' /usr/share/applications/arweave-test.desktop
       - name: Portable tar.gz keeps its data next to itself
         run: |
           mkdir -p /tmp/p && tar -xzf pkg/arweave-test-*-linux-x64.tar.gz -C /tmp/p
@@ -96,6 +102,9 @@ jobs:
           env -u ARWEAVE_TEST_HOME "$P/arweave-test" | grep "data folder: $P/data"
           test -f "$P/data/.env.example"
           test -f "$P/LICENSE" && test -f "$P/COPYING.md" && test -f "$P/node/LICENSE"
+          test -x "$P/start-ui.sh" && test -f "$P/arweave-test-ui.desktop" && test -f "$P/app/wait-ui.mjs"
+          head -c 5 "$P/USER_GUIDE.pdf" | grep -q '%PDF-'
+          test -f "$P/app/docs/USER_GUIDE.html"
           CLI_APP="$P/app" "$P/node/bin/node" --test src/test/cli.test.mjs src/test/release.test.mjs
       - name: Source archive has the project, the lock file and the third-party sources
         run: |
@@ -116,8 +125,12 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+        env:
+          REQUIRE_PDF: '1' # printed with the runner's Chrome or Edge
       - name: Package zip
         run: npm run package:win
+        env:
+          REQUIRE_PDF: '1'
       - name: Test the packaged app with its own node.exe
         shell: pwsh
         run: |
@@ -129,6 +142,7 @@ jobs:
           if ($out -notmatch [regex]::Escape("$((Resolve-Path $p).Path)\data")) { Write-Error "portable data folder not used: $out"; exit 1 }
           $env:CLI_APP = (Resolve-Path "$p\app").Path
           if (-not (Test-Path "$p\LICENSE") -or -not (Test-Path "$p\COPYING.md")) { Write-Error "license files missing"; exit 1 }
+          foreach ($f in "start-ui.cmd", "USER_GUIDE.pdf", "app\wait-ui.mjs", "app\docs\USER_GUIDE.html") { if (-not (Test-Path "$p\$f")) { Write-Error "$f missing"; exit 1 } }
           & "$p\node\node.exe" --test src/test/cli.test.mjs src/test/release.test.mjs
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

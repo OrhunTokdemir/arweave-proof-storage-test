@@ -69,7 +69,7 @@ function showTab(name) {
   for (const s of $$('.tab')) s.hidden = s.id !== `tab-${name}`;
   store.set('tab', name);
   if (name === 'results') loadResults();
-  if (name === 'wallets' && !$('#wallets').childElementCount) loadWallets();
+  if (name === 'wallets' && !$('#wallets').childElementCount) { loadKeyStatus(); loadWallets(); }
 }
 $('#tabs').addEventListener('click', (e) => { if (e.target.dataset.tab) showTab(e.target.dataset.tab); });
 const themeSel = $('#theme');
@@ -290,7 +290,7 @@ function buildMethods() {
   box.append(h('label', { class: 'methods-row check', id: 'perm-row', hidden: true }, h('input', { type: 'checkbox', name: 'permanent' }), ' I understand mainnet uploads are permanent and public'));
   if (!meta.evm) {
     runForm.pay402.disabled = true;
-    $('#x402-hint').textContent = 'To enable: add EVM_PRIVATE_KEY to .env (see .env.example), get test USDC from faucet.circle.com (Base Sepolia), then restart the UI.';
+    $('#x402-hint').textContent = 'To enable: save an EVM private key in Wallets & credits → Wallets setup (or EVM_PRIVATE_KEY in .env), get test USDC from faucet.circle.com (Base Sepolia), then reload this page.';
   }
 }
 function runParams() {
@@ -425,7 +425,7 @@ async function loadWallets() {
       { name: 'Solana (devnet)', addr: s.address, bal: s.sol == null ? '—' : `${solf(s.sol)} SOL`, note: s.error ?? 'pays Turbo test credits (top-up below)' },
       { name: 'Turbo test credits', addr: '', bal: s.turboWinc == null ? '—' : `${credits(s.turboWinc)} ≈ ${solf(s.turboWinc / s.wincPerSol)} SOL`, note: s.freeBytes != null ? `free tier left: ${nf(s.freeBytes)} bytes` : '' },
       { name: 'Publisher address (for Find)', addr: s.publisher, bal: '', note: 'what voters filter on when they search the test gateway' },
-      { name: 'Arweave wallet (mainnet)', addr: a.address, bal: a.ar == null ? '—' : `${nf(a.ar, 6)} AR`, note: a.error ?? 'pays mainnet credits (top-up below, or the Run tab option)' },
+      { name: a.watchOnly ? 'Arweave address (watch-only)' : 'Arweave wallet (mainnet)', addr: a.address, bal: a.ar == null ? '—' : `${nf(a.ar, 6)} AR`, note: a.note ?? a.error ?? 'pays mainnet credits (top-up below, or the Run tab option)' },
       { name: 'Mainnet Turbo credits', addr: '', bal: a.turboWinc == null ? '—' : credits(a.turboWinc), note: a.freeBytes != null ? `free tier left: ${nf(a.freeBytes)} bytes` : '' },
       { name: 'EVM (Base Sepolia)', addr: e.address, bal: e.usdc == null ? '—' : `${usdc(e.usdc)} USDC`, note: e.error ?? 'pays x402 download fees (testnet)' },
     ];
@@ -437,6 +437,69 @@ async function loadWallets() {
   } catch (ex) { box.replaceChildren(err(ex.message)); }
 }
 $('#btn-refresh-wallets').addEventListener('click', loadWallets);
+
+// ---------------------------------------------------------------- Wallets setup (keys saved to .env by the server)
+async function keysApi(method, path, body) {
+  const r = await fetch(path, { method, headers: body === undefined ? {} : { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const j = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+  if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`);
+  return j;
+}
+function badge(el, st) {
+  if (!el) return;
+  const [text, cls] = !st?.set ? ['not set', ''] : st.source === 'environment' ? ['from environment (overrides .env)', 'warn'] : ['saved in .env', 'ok'];
+  el.textContent = text;
+  el.className = `badge ${cls}`;
+}
+function keysMsg(text, bad = false) { $('#keys-msg').replaceChildren(bad ? err(text) : h('p', { class: 'ok', role: 'status' }, `✓ ${text}`)); }
+function renderKeyStatus(st) {
+  $('#keys-file').textContent = `File: ${st.envFile}${st.envExists ? '' : ' (created on the first save)'}`;
+  badge($('#badge-arweave'), st.arweave);
+  $('#ar-address').textContent = st.arweave.address ? `address ${st.arweave.address}` : st.arweave.note ?? '';
+  $('#ar-remove').disabled = !(st.arweave.set && st.arweave.source === '.env');
+  for (const f of $$('#keys-card form[data-field]')) {
+    const s = st[f.dataset.field];
+    badge($('.badge', f), s);
+    const inp = $('input[name="v"]', f);
+    inp.dataset.ph ??= inp.placeholder;
+    inp.placeholder = s?.value ? s.value : inp.dataset.ph;
+    $('.clear', f).disabled = !(s?.set && s.source === '.env');
+  }
+}
+async function loadKeyStatus() {
+  try { renderKeyStatus(await keysApi('GET', '/api/keys/status')); } catch (ex) { keysMsg(ex.message, true); }
+}
+async function afterKeyChange(r, text) { renderKeyStatus(r.status); keysMsg(text); loadWallets(); }
+$('#ar-file').addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    if (file.size > 60_000) throw new Error('that file is too large to be an Arweave key file');
+    let jwk;
+    try { jwk = JSON.parse(await file.text()); } catch { throw new Error('that file is not JSON; pick your Arweave key file'); }
+    if (jwk?.kty !== 'RSA' || !jwk.n || !jwk.d) throw new Error('that file is not an Arweave key file (no RSA key inside)');
+    const r = await keysApi('POST', '/api/keys/arweave', { jwk });
+    jwk = null;
+    await afterKeyChange(r, `Arweave key imported: address ${r.address}`);
+  } catch (ex) { keysMsg(ex.message, true); }
+});
+$('#ar-remove').addEventListener('click', async () => {
+  if (!(await confirmDialog('Remove the Arweave key?', ['Blanks the Arweave key in .env. Keep a backup of your key file: without it the wallet cannot be recovered.'], 'Remove'))) return;
+  try { await afterKeyChange(await keysApi('DELETE', '/api/keys/arweave'), 'Arweave key removed from .env'); } catch (ex) { keysMsg(ex.message, true); }
+});
+for (const f of $$('#keys-card form[data-field]')) {
+  const label = $('.keyname', f).firstChild.textContent.trim();
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const inp = $('input[name="v"]', f);
+    if (!inp.value.trim()) { keysMsg(`${label}: enter a value, or use Clear`, true); return; }
+    try { const r = await keysApi('POST', '/api/keys', { [f.dataset.field]: inp.value }); inp.value = ''; await afterKeyChange(r, `${label} saved`); } catch (ex) { keysMsg(ex.message, true); }
+  });
+  $('.clear', f).addEventListener('click', async () => {
+    try { await afterKeyChange(await keysApi('POST', '/api/keys', { [f.dataset.field]: '' }), `${label} cleared`); } catch (ex) { keysMsg(ex.message, true); }
+  });
+}
 $('#topup-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const sol = Number(e.target.sol.value);

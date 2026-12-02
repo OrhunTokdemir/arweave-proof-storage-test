@@ -170,8 +170,10 @@ jobs:
           prerelease: true
           generate_release_notes: true
           fail_on_unmatched_files: true
+          # pkg/*.tar.gz = the linux package and the -source archive. No comments inside the block below:
+          # every line of it, `# …` included, is read as a file pattern.
           files: |
-            pkg/*.tar.gz      # the linux package and the -source archive
+            pkg/*.tar.gz
             pkg/*.deb
             pkg/*.zip
             pkg/SHA256SUMS.txt

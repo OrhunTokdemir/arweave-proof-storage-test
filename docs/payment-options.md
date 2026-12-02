@@ -17,7 +17,7 @@ Measured 2026-11-30 with one 122,410 B ballot proof (115,605 B after zstd-19) an
 Notes:
 - **Turbo is cheaper than L1 for one proof.** L1 charges a per-transaction base fee and rounds data up to 256 KiB chunks, so a 115 KB proof pays for 256 KiB. On L1, packing several proofs into one transaction (`lib/batch.mjs`) would cut the cost per proof.
 - Turbo converts AR to credits at about 0.65 winc per winston (0.01 AR → 6.5e9 winc), which includes Turbo's fee.
-- Current balances: wallet `<your-arweave-address>` has 0 AR and 0 Turbo credits, so nothing paid has been run.
+- Current balances (2026-11-30): the project wallet had 0 AR and 0 Turbo credits, so nothing paid has been run.
 
 ## Solana devnet (Phantom)
 

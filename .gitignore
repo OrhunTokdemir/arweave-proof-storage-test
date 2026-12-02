@@ -19,6 +19,8 @@ wallet*.json
 *.json.key
 # keep the template
 !.env.example
+# your own mainnet proof identifiers (wallet address, tx id, nullifier); layout in local.config.example.json
+local.config.json
 
 # ---- Proof data (inputs, prepared chunks, downloads) ----
 uncompressed-ballots/

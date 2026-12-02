@@ -27,6 +27,7 @@ Requires **Node.js ≥ 24**.
 npm install
 npm test                 # offline self-test (no keys, no network)
 cp .env.example .env     # fill in the keys you need (see the guide, section 3)
+cp local.config.example.json local.config.json   # optional: your own mainnet proof (git-ignored)
 chmod 600 .env
 npm run ui               # → http://127.0.0.1:8787
 ```
@@ -76,9 +77,10 @@ Each run writes `bench-results/<time>/`: `results.json`, `results.csv`, `report.
 Cost matched the prediction within 0.02%. At mainnet prices, one proof costs ≈ $0.0053
 (≈ 0.0023 AR), so 1,000,000 voters ≈ 126 GB ≈ $5,555.
 
-**Real mainnet upload, 2026-11-30:**
-- Index `<index-tx-id>`, free tier, `FINALIZED`.
-- Restored identically from three gateways.
+**Real mainnet upload, 2026-11-30:** one proof uploaded on the free tier, `FINALIZED`, and restored
+identically from three gateways. To use your own mainnet proof for the read-only mainnet checks, copy
+`local.config.example.json` to `local.config.json` (git-ignored) and fill in its index tx id, nullifier and
+publisher address.
 
 **Compression:** zstd -19 beat gzip, bzip2, xz and 7z, but saves only ~5%, because STARK proofs
 are mostly hashes and random field elements.
@@ -91,6 +93,7 @@ are mostly hashes and random field elements.
 | [docs/payment-options.md](docs/payment-options.md) | Measured prices of Turbo free tier, Turbo credits, Arweave L1, devnet, ArLocal |
 | [AGENTS.md](AGENTS.md) | Code map and rules for contributors and AI agents |
 | `.env.example` | Layout of the key file |
+| `local.config.example.json` | Layout of `local.config.json` (git-ignored): your own mainnet proof's ids |
 
 ## Files
 

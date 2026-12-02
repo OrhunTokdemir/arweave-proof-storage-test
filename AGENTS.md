@@ -87,6 +87,11 @@ All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.e
 
 ## Rules
 
+- **Never write identifiers into tracked files.** Wallet addresses (Arweave, Solana, EVM), tx/item ids
+  that reveal the publishing wallet, nullifiers of real uploads and account names stay out of code, docs and
+  examples. Real values go in the git-ignored `local.config.json` (`src/lib/localconfig.mjs`; layout in
+  `local.config.example.json`); docs use placeholders such as `<your-arweave-address>`.
+
 - **NEVER, under any circumstances, look inside `.env`.** Do not open, read, cat, head, grep,
   source, diff, copy, print or summarize it, or any `.env.*`, wallet or key file. That includes
   indirect access (`printenv` after loading it, logging `process.env`) and debugging a missing
@@ -127,6 +132,6 @@ npm test                                       # offline: format, tamper, predic
 for f in src/*/*.mjs src/ui/public/app.js; do node --check "$f"; done
 node src/cli/prepare.mjs                       # offline round-trip (use a fresh outDir to re-prepare an uploaded proof:
                                        #   node src/cli/prepare.mjs uncompressed-ballots /tmp/out-test)
-node src/cli/fetch.mjs <index-tx-id>   # known-good on-chain proof
+node src/cli/fetch.mjs <mainnetIndexTx from local.config.json>   # known-good on-chain proof
 cmp post-processing/<id>/<id>.bin uncompressed-ballots/<id>.bin
 ```

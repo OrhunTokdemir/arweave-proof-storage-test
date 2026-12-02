@@ -31,9 +31,9 @@ own:
 ```
  voter's receipt                      Arweave (public, permanent)
  ┌──────────────────────┐             ┌───────────────────────────────────────┐
- │ nullifier  <nullifier> │──search──►  │ index item  (tags: Proof-Id = 0b42…,  │
+ │ nullifier  <64 hex>  │──search──►  │ index item  (tags: Proof-Id = <null.>,│
  │ election   E-2026    │  (GraphQL)  │              Election-Id, publisher)  │
- │ publisher  <your-arweave-address>  │             │   ├─ chunk 0  (≤ 100 KB, zstd)        │
+ │ publisher  <address> │             │   ├─ chunk 0  (≤ 100 KB, zstd)        │
  └──────────────────────┘             │   └─ chunk 1                          │
            ▲                          └───────────────────────────────────────┘
            │        download index + chunks, check every SHA-256, decompress
@@ -81,13 +81,32 @@ is about storing and retrieving the bytes.
 - Google Chrome only if you want to take headless screenshots, otherwise not needed.
 
 ```bash
-git clone https://github.com/OrhunTokdemir/arweave-proof-storage-test.git
-cd arweave-proof-storage-test
+git clone <repo-url>
+cd <repo-folder>
 npm install
 npm test                 # offline self-test, ~1 s, needs no keys or network
 cp .env.example .env
 chmod 600 .env           # keys must not be readable by other users
 ```
+
+### Your mainnet proof (optional): `local.config.json`
+
+The read-only mainnet checks (`mainnet-read`, the mainnet example on the Find tab) use a proof you
+already stored on mainnet. Its identifiers point at your wallet, so they are kept out of the code and
+docs, in a git-ignored file:
+
+```bash
+cp local.config.example.json local.config.json
+```
+
+| Field | Value |
+|---|---|
+| `mainnetPublisher` | The Arweave address that uploaded the proof (`npm run whoami`). |
+| `mainnetIndexTx` | The proof's index tx id (from `out/<proofId>/upload.json`). |
+| `mainnetNullifier` | The proof's nullifier (its file name without `.bin`). |
+
+Env vars `MAINNET_PUBLISHER`, `MAINNET_INDEX_TX` and `MAINNET_NULLIFIER` override the file. Without it,
+the mainnet steps are skipped with a note; everything else works.
 
 ### The `.env` file
 
@@ -176,7 +195,8 @@ credits. The result appears as a "topup" entry in Results.
 
 ### Find a proof
 
-- **Examples:** the mainnet proof, and the first and last sizes of the newest run.
+- **Examples:** your mainnet proof (if `local.config.json` is set up), and the first and last sizes of
+  the newest run.
 - **Pick a voter from a run:** choose a run that has a `receipts.csv` (runs from 2026-12-02 on),
   optionally filter by size or nullifier prefix, and press **Use** on any receipt.
 - **Form:** network (mainnet or test service), gateway, nullifier, election id (optional on
@@ -453,6 +473,7 @@ carries `Original-Sha256`.
 | "payment required (gateway download limit, HTTP 402)" in restore notes | `ar-io.dev`'s download fee. Either accept it (the find-by-receipt numbers are unaffected) or pay it: set up `EVM_PRIVATE_KEY` and test USDC, then tick the x402 box or add `--pay-402 --max-usdc 0.05`. |
 | Many "rate-limit retries", slow uploads | HTTP 429 from the test service. That's normal; the bench backs off. Lower **Parallel uploads** if it gets worse. |
 | `dev-batch` error at large sizes (413) | One item is too large for the test service. Use `dev-chunked`, which is the use case anyway. |
+| "no mainnet proof configured" | `local.config.json` is missing or incomplete; see section 3. Only the mainnet read checks need it. |
 | Find a proof: "no proof found" on the test service | Test uploads are never mined, so `ar-io.dev` stops returning them from search after some hours. Search right after a run, or use mainnet. Downloading by index id still works. |
 | "not enough Turbo dev credits for this plan" | Top up in the Wallets tab, or run `npm run bench -- topup 0.3 --yes`. Free devnet SOL is at faucet.solana.com. |
 | "Solana key: …" / "Arweave key: …" | That key is missing or malformed in `.env`; check the layout in `.env.example`. |

@@ -170,7 +170,8 @@ function listResults() {
 /** Prefill values for "Find a proof": per row of the newest run, its election id and a few voter nullifiers. */
 function findExamples(solPublisher) {
   const latest = listResults().find((r) => r.kind === 'run' && r.rows);
-  const out = { mainnet: { network: 'main', nullifier: KNOWN_NULLIFIER, owner: KNOWN_PUBLISHER, electionId: '' }, rows: [] };
+  // The mainnet example comes from the git-ignored local.config.json; null when it is not set up.
+  const out = { mainnet: KNOWN_NULLIFIER && KNOWN_PUBLISHER ? { network: 'main', nullifier: KNOWN_NULLIFIER, owner: KNOWN_PUBLISHER, electionId: '' } : null, rows: [] };
   if (!latest) return out;
   const res = JSON.parse(readFileSync(join(RESULTS, latest.dir, 'results.json'), 'utf8'));
   for (const r of res.runs ?? []) {

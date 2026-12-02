@@ -7,14 +7,18 @@ import { APP_NAME, FORMAT, MAX_CHUNK_BYTES, compress, split, sha256, reassemble 
 import { packBatchV2, parseBatchV2Header, openBatchV2Entry, BATCH_FORMAT_V2 } from '../lib/batch.mjs';
 import { now, pool, retry, retryAfterMs, pollUntil, pct, rate, round } from './metrics.mjs';
 import { MAIN, DEV, l1Price } from './pricing.mjs';
+import { localConfig, MAINNET_PROOF_MISSING } from '../lib/localconfig.mjs';
 
 export const BATCH_SEGMENT_MAX = 256 * 2 ** 20; // one batch data item holds at most 256 MiB
 export const GATEWAYS = { dev: 'https://ar-io.dev', main: 'https://turbo-gateway.com', arlocal: 'http://localhost:1984' };
 export const MAINNET_READ_GATEWAYS = ['https://arweave.net', 'https://turbo-gateway.com', 'https://ardrive.net'];
-export const KNOWN_INDEX_TX = '<index-tx-id>';
-// The mainnet proof above: its nullifier (the voter's receipt value) and its publisher's public address.
-export const KNOWN_NULLIFIER = '<nullifier>';
-export const KNOWN_PUBLISHER = '<your-arweave-address>';
+// Your own proof already stored on mainnet (index tx, its nullifier, the publishing wallet's address), from the
+// git-ignored local.config.json: these identify your wallet, so they are never written into tracked files.
+const LOCAL = localConfig();
+export const KNOWN_INDEX_TX = LOCAL.mainnetIndexTx;
+export const KNOWN_NULLIFIER = LOCAL.mainnetNullifier;
+export const KNOWN_PUBLISHER = LOCAL.mainnetPublisher;
+const mainnetProofSet = () => Boolean(KNOWN_INDEX_TX && KNOWN_NULLIFIER && KNOWN_PUBLISHER);
 export const LOOKUP_SAMPLE = 32; // voters per size who look up their own proof by receipt
 
 // Defaults for time estimates until a measured run exists (overridden by measured medians).
@@ -489,6 +493,7 @@ export async function lookup(methodId, written, originals, ctx = {}, base = GATE
 
 /** Read-only: the same receipt lookup for the proof already stored on mainnet, from several gateways. */
 export async function mainnetLookup(localFile, reps = 3) {
+  if (!mainnetProofSet()) return [{ gateway: '—', reps: 0, found: 0, identical: 0, error: MAINNET_PROOF_MISSING }];
   const rows = [];
   for (const base of MAINNET_READ_GATEWAYS) {
     const find = [], total = [];
@@ -519,6 +524,7 @@ export async function mainnetLookup(localFile, reps = 3) {
 
 /** Read-only mainnet benchmark: restore the already-uploaded proof from several gateways. */
 export async function mainnetRead(localFile, reps = 3) {
+  if (!mainnetProofSet()) return [{ gateway: '—', reps: 0, identical: 0, error: MAINNET_PROOF_MISSING }];
   const rows = [];
   for (const base of MAINNET_READ_GATEWAYS) {
     const times = [];

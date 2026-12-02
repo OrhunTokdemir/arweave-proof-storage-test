@@ -451,12 +451,12 @@ function prefill(x, nullifier) {
 }
 function buildFindExamples() {
   const ex = meta.examples;
-  const rows = [{ label: 'Mainnet: the stored proof', x: ex.mainnet, n: ex.mainnet.nullifier }, ...[ex.rows[0], ex.rows.at(-1)].filter((r, i, a) => r && a.indexOf(r) === i).flatMap((r) => r.nullifiers.slice(0, 1).map((n) => ({ label: `Test run ${pow(r.exp)} (${r.run})`, x: r, n })))];
+  const rows = [...(ex.mainnet ? [{ label: 'Mainnet: your stored proof (local.config.json)', x: ex.mainnet, n: ex.mainnet.nullifier }] : []), ...[ex.rows[0], ex.rows.at(-1)].filter((r, i, a) => r && a.indexOf(r) === i).flatMap((r) => r.nullifiers.slice(0, 1).map((n) => ({ label: `Test run ${pow(r.exp)} (${r.run})`, x: r, n })))];
   $('#find-examples').replaceChildren(h('h3', {}, 'Examples'), table([
     { h: 'Source', v: (r) => r.label, l: true }, { h: 'Nullifier', v: (r) => `${r.n.slice(0, 16)}…`, mono: true, l: true },
     { h: '', v: (r) => ({ text: h('button', { type: 'button', onclick: () => prefill(r.x, r.n) }, 'Use') }) },
   ], rows));
-  prefill(ex.mainnet);
+  if (ex.mainnet) prefill(ex.mainnet); else setGateways();
   findForm.pay402.disabled = !meta.evm;
 }
 // Pick a voter from a run's receipts.csv (what each voter would hold after the election).

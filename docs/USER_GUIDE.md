@@ -88,7 +88,7 @@ contains its own Node.js runtime, so you don't need Node, npm or the source code
 | `arweave-test_<version>_amd64.deb` | Ubuntu 26.04 and later (x64), installed | `~/arweave-test` |
 | `arweave-test-<version>-win-x64.zip` | Windows 10/11 (x64), **portable** | `data\` inside the extracted folder |
 
-"Your data" means `.env`, `local.config.json`, `uncompressed-ballots/`, `out/`, `bench-results/`
+"Your data" means `.env`, `local.config.json`, `uncompressed-ballots/` (your proof files), `out/`, `bench-results/`
 and the other folders this guide mentions. Set `ARWEAVE_TEST_HOME` to use any other folder. Check a
 download against `SHA256SUMS.txt` from the same release (`sha256sum -c SHA256SUMS.txt --ignore-missing`).
 
@@ -219,11 +219,27 @@ A variable set in the environment overrides the same one in `.env`.
 Check that the keys load with `npm run whoami` (Arweave address) and `npm run sol-devnet -- whoami`
 (Solana address, devnet SOL and test credits).
 
-### Real proofs
+### Proofs: your own files, or generated ones
 
-The benchmark uses real proofs up to 2^7 = 128 proofs, read from the plonky3 project's
-`proofs/ballots` folder; set `BENCH_PROOF_DIR` to use another folder. From 2^8 on, it generates
-seeded synthetic proofs with the same size distribution and 64-hex pseudo-nullifiers.
+Every benchmark run uses one of two kinds of proofs, and you choose which (Run tab → **Proofs**, or
+`--proofs mine|random`):
+
+- **My proof files**: the `.bin` files in the **proofs folder**, `uncompressed-ballots/` in your data folder.
+  It's created on the first start (portable packages already contain it) with a `README.txt`.
+  - The easiest way to fill it: Run tab → **Proofs** → **Import proof files…** (pick one or many
+    `.bin` files anywhere on your PC), **Import a folder…** (every `.bin` in a folder), or drag `.bin` files
+    onto the box. You can also copy files in by hand: **Open folder** shows it.
+  - Each file's name is the proof's id: name it `<nullifier>.bin`, as on the voter's receipt.
+  - A run of 2^k uses the first 2^k files in name order, so you need at least that many.
+  - `BENCH_PROOF_DIR` (environment or `.env`) points this at another folder.
+- **Generated random proofs**: nothing to provide. Each proof is generated in memory (never saved),
+  deterministic from a seed, and named by a 64-hex pseudo-nullifier.
+  - Their sizes follow real ballot proofs (120,176–125,864 bytes).
+  - Their bytes are made about as hard to compress as real proofs: zstd shrinks them to ≈ 96 %,
+    like real ones.
+  - So the number of chunks, the MB uploaded and the cost come out the same as with real proofs.
+
+The other proof tools (`prepare`, `upload`, `sol-devnet`, `ar-l1`) read the same `uncompressed-ballots/` folder.
 
 ## 4. Quick start with the web UI
 
@@ -232,7 +248,8 @@ seeded synthetic proofs with the same size distribution and 64-hex pseudo-nullif
 2. **Wallets & credits** tab: set up your keys in **Wallets setup** if you haven't yet (section 3). Check that your Solana address shows devnet SOL and test credits. If
    credits are low, enter an amount of SOL (for example 0.2), press **Get quote (free)**, then
    confirm.
-3. **Run** tab: keep the default methods (`dev-chunked` and `mainnet-read`) and pick the sizes, for
+3. **Run** tab → **Proofs**: choose **My proof files** (import them with **Import proof files…** first) or
+   **Generated random proofs** if you have none (section 3, "Proofs"). Keep the default methods (`dev-chunked` and `mainnet-read`) and pick the sizes, for
    example from 2^3 to 2^6. Optionally type run notes (device, network).
 4. Press **Dry run (free)**. You get the plan: how many items, how many MB, the predicted cost in
    test credits and devnet SOL, and the most the download fee could cost.
@@ -256,6 +273,7 @@ listens on 127.0.0.1. Keys stay in the server process; the page sees public addr
 
 | Control | What it does |
 |---|---|
+| **Proofs** | **My proof files** (the `.bin` files in the proofs folder) or **Generated random proofs** (real size, about as hard to compress). The box shows the folder and how many files it holds. **Import proof files…**, **Import a folder…** and drag and drop copy `.bin` files into it; files that are already there are skipped, and a different file with the same name is refused. **Open folder** shows the folder; **Files in the folder** lists them, each with **Remove**. "My proof files" is greyed out while the folder is empty. |
 | **Methods** | `dev-chunked`: the voter use case, where every proof is its own chunks plus index on the test service. `mainnet-read`: read-only find and download of the proof already stored on mainnet, from 3 gateways, free. `dev-batch`: all proofs in one item, a comparison only and not the use case. `arlocal`: a local fake Arweave in Docker. `mainnet-free`: **permanent** public uploads; it needs an extra tick. `mainnet-l1`: predict only. |
 | **Sizes** | From 2^min to 2^max proofs (2^3 … 2^16). Above 2^10 needs the "large" tick. |
 | **Parallel uploads** | How many uploads run at once (default 8). From 2^10 on, the tool caps it at 4 to avoid the test service's rate limit. |
@@ -329,7 +347,7 @@ Everything the UI does is also available as commands. `npm run <script> -- <args
 
 | Command | What it does | Spends? |
 |---|---|---|
-| `predict [--min-exp 3] [--max-exp 16] [--concurrency 8]` | Exact prices for every method and size, from live price quotes. | no |
+| `predict [--min-exp 3] [--max-exp 16] [--concurrency 8] [--proofs mine\|random]` | Exact prices for every method and size, from live price quotes. | no |
 | `topup <SOL>` | Quote for turning devnet SOL into test credits. | no |
 | `topup <SOL> --yes` | Sends the devnet SOL. | devnet SOL |
 | `topup-ar <AR>` | Quote: how many mainnet credits that AR buys, your wallet's AR and current credits. | no |
@@ -346,6 +364,7 @@ Everything the UI does is also available as commands. `npm run <script> -- <args
 | `--methods a,b` | `dev-chunked,mainnet-read` | See the Run tab above. |
 | `--min-exp N` / `--max-exp N` | 3 / 10 | Sizes 2^N. |
 | `--concurrency N` | 8 | Parallel uploads (capped at 4 from 2^10). |
+| `--proofs mine\|random` | mine, if the folder has enough | `mine`: the proof files in the proofs folder; `random`: generated proofs (section 3, "Proofs"). Without it, `run` stops when the folder has fewer than 2^max files; `predict` then predicts with random proofs and says so. |
 | `--notes "text"` or `--notes=text` | — | Run notes, max 500 characters. |
 | `--json` | — | Extra machine-readable `@@` lines (used by the UI). |
 
@@ -613,6 +632,8 @@ carries `Original-Sha256`.
 | "bigint: Failed to load bindings, pure JS will be used" | Harmless warning from a dependency. |
 | A run seems stuck | Big sizes take time: 2^10 is ~5 min of upload plus ~8 min of restore. The console shows progress; **■ Stop** ends it cleanly. |
 | "run the dry run again and confirm its cost" | A form field changed after the dry run, or 15 minutes passed. Press **Dry run** again. |
+| "N proofs needed, but the proofs folder has M" | You chose your own proofs, and the size needs more files than the folder holds. Import more (Run tab → **Proofs**), lower the max size, or choose **Generated random proofs**. |
+| "a different file with this name is already in the folder" | Two proofs with the same file name but different contents. Rename one, or remove the old one first. |
 | `npm test` fails | Run it with Node ≥ 24 (`node --version`). |
 
 ## 12. Safety and privacy

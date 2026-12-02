@@ -105,3 +105,10 @@ dialog::backdrop { background: rgba(0, 0, 0, .45); }
   .theme { margin-left: 0; }
   main { padding: 10px 16px; }
 }
+.proof-import { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; flex: 1 1 100%; padding: 8px; border: 1px dashed var(--line); }
+.proof-import .hint { flex: 0 1 auto; }
+.proof-import.drag { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.form .wide { flex: 1 1 100%; }
+#proofs-list table { margin: 6px 0; }
+#proofs-msg ul { margin: 2px 0 6px 1.2em; padding: 0; }
+#proofs-count { color: var(--mut); }

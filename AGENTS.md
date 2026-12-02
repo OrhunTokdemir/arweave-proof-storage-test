@@ -35,6 +35,10 @@ All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.e
   (validates the RSA JWK, returns the address), `removeArweave`, `saveKeys` (camelCase fields, each validated,
   `''` clears, watch-only address = `ARWEAVE_WATCH_ADDRESS`) and `keyStatus()` (set/source only, never a value).
   Tested in `src/test/envfile.test.mjs`.
+- `src/lib/proofstore.mjs`: the proofs folder. `ensureProofDir()` (folder + README; `main.mjs` calls it on every
+  start, portable packages ship it), `proofStatus()`, `saveProof(name, bytes)` (name `PROOF_NAME_RE`, no paths,
+  ≤ 8 MB, same file → `skipped`, different file with that name → 409, temp + rename), `removeProof`,
+  `openProofDir()` (file manager on the fixed folder).
 - `src/cli/prepare.mjs`: offline; `uncompressed-ballots/*.bin` → `out/<proofId>/{chunk-<i>.bin,index.json}`
   with a round-trip self-check. It **skips proofs that have `out/<proofId>/upload.json`**, so tx
   records are never wiped.
@@ -61,7 +65,12 @@ All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.e
 - `src/cli/arlocal-test.mjs`: integration test against a local ArLocal (`ARLOCAL_URL`, local hosts only,
   throwaway in-memory key). npm install of `arlocal` is blocked (git dependency); run it with Docker.
 - `src/cli/bench.mjs` + `src/bench/`:
-  - `datasets.mjs`: real ≤ 2^7, seeded synthetic from 2^8 (named by 64-hex pseudo-nullifiers);
+  - `datasets.mjs`: one proof source per run, `--proofs mine|random` (`chooseSource`; `run` never switches on its
+    own, `predict` falls back to random and says so). `mine` = the first 2^k `.bin` files of `proofDir()`
+    (`BENCH_PROOF_DIR`, else `<data>/uncompressed-ballots`); `random` = seeded proofs of measured real size whose zstd
+    ratio is ≈ 0.96 like real proofs (`COPY_BYTES` per 1,000 copied from earlier bytes; checked in
+    `src/test/datasets.test.mjs`), named by 64-hex pseudo-nullifiers. Results rows: `data` = `mine|random`
+    (older runs: `real|synthetic`);
   - `pricing.mjs`: linear Turbo model from two quotes, signed-item overhead, L1 `/price`;
   - `methods.mjs`:
     - `predict`, `write`, `read`, `availability`, `confirmed`, `mainnetRead`;
@@ -126,7 +135,10 @@ All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.e
     `/api/results/<dir>/receipts?offset&limit&q&exp` (paged, streamed), `/reports/<dir>/{report.html,receipts.csv}`,
     `/api/find`, `/api/proof/<indexId>`, `/api/events` (SSE console), `/guide` (`app/docs/USER_GUIDE.html`).
   - Key endpoints (loopback only): `GET /api/keys/status`, `POST /api/keys/arweave` `{ jwk }` (≤ 64 KB),
-    `DELETE /api/keys/arweave`, `POST /api/keys` (patch). `wallets()` shows watch-only balances for
+    `DELETE /api/keys/arweave`, `POST /api/keys` (patch).
+  - Proof endpoints (loopback only): `GET /api/proofs`, `POST /api/proofs?name=<file>.bin` (raw
+    `application/octet-stream` body, the only non-JSON POST), `DELETE /api/proofs?name=…`, `POST /api/proofs/open`.
+    Import/remove are refused while a job runs. `runArgs` requires `proofs: mine|random`. `wallets()` shows watch-only balances for
     `ARWEAVE_WATCH_ADDRESS` when there's no Arweave key.
   - Jobs run `src/cli/bench.mjs … --json` as a child process, which prints
     `@@plan/@@quote/@@dir/@@error` lines. One job at a time.

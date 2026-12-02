@@ -53,6 +53,7 @@ test('the data folder is created and gets the example files', () => {
   run([]);
   assert.ok(existsSync(join(home, '.env.example')));
   assert.ok(existsSync(join(home, 'local.config.example.json')));
+  assert.match(readFileSync(join(home, 'uncompressed-ballots', 'README.txt'), 'utf8'), /Put your proof files here/);
 });
 
 test('version matches package.json', () => {
@@ -114,6 +115,11 @@ test('paid flags are refused without their caps, before any network call', () =>
   const notMain = run(['bench', 'run', '--methods', 'dev-chunked', '--pay-ar', '--max-ar', '0.1']);
   assert.equal(notMain.code, 1);
   assert.match(notMain.out, /only pays mainnet uploads/);
+  const mine = run(['bench', 'run', '--methods', 'dev-chunked', '--proofs', 'mine', '--min-exp', '3', '--max-exp', '10']);
+  assert.equal(mine.code, 1);
+  assert.match(mine.out, /1024 proofs needed, but the proofs folder has \d+/);
+  const bad = run(['bench', 'run', '--methods', 'dev-chunked', '--proofs', 'real', '--max-exp', '3']);
+  assert.match(bad.out, /proof source must be mine or random/);
   const upload = run(['upload', '--pay-ar']);
   assert.notEqual(upload.code, 0);
   assert.match(upload.out, /--pay-ar needs --max-ar/);
@@ -121,7 +127,7 @@ test('paid flags are refused without their caps, before any network call', () =>
 
 const freePort = () => new Promise((res, rej) => { const s = createServer(); s.on('error', rej); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => res(port)); }); });
 
-test('UI: a key file imported in the Wallets panel lands in .env; no response ever contains the key', async () => {
+async function startUi() {
   const port = await freePort();
   const ui = spawn(process.execPath, [MAIN, 'ui'], { env: cleanEnv({ UI_PORT: String(port) }), stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
@@ -132,6 +138,47 @@ test('UI: a key file imported in the Wallets panel lands in .env; no response ev
       ui.stdout.on('data', on); ui.stderr.on('data', on);
       ui.on('exit', (c) => { clearTimeout(t); rej(new Error(`UI exited ${c}: ${out}`)); });
     });
+  } catch (e) { ui.kill(); throw e; }
+  return { ui, port };
+}
+const rawGet = (port, path, host) => new Promise((res) => {
+  const c = connect({ host: '127.0.0.1', port }, () => c.end(`GET ${path} HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`));
+  let b = ''; c.on('data', (d) => { b += d; }); c.on('end', () => res(b));
+});
+
+test('UI: proof files imported in the Proofs card land in the proofs folder; names are checked', async () => {
+  const { ui, port } = await startUi();
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    const before = await (await fetch(`${base}/api/proofs`)).json();
+    assert.equal(before.dir, join(home, 'uncompressed-ballots'));
+    const id = 'ef'.repeat(32);
+    const bytes = randomBytes(2000);
+    const up = (name, body, type = 'application/octet-stream') => fetch(`${base}/api/proofs?name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'content-type': type }, body });
+    let r = await up(`${id}.bin`, bytes);
+    assert.equal(r.status, 200, await r.clone().text());
+    assert.equal((await r.json()).result, 'imported');
+    assert.ok(readFileSync(join(home, 'uncompressed-ballots', `${id}.bin`)).equals(bytes));
+    assert.equal((await (await up(`${id}.bin`, bytes)).json()).result, 'skipped');
+    assert.equal((await up(`${id}.bin`, randomBytes(10))).status, 409);
+    for (const bad of ['../evil.bin', '..\\evil.bin', 'evil.txt', '.env']) assert.equal((await up(bad, bytes)).status, 400, bad);
+    assert.ok(!existsSync(join(home, 'evil.bin')));
+    assert.equal((await up('x.bin', bytes, 'text/plain')).status, 415);
+    const st = await (await fetch(`${base}/api/proofs`)).json();
+    assert.equal(st.count, before.count + 1);
+    assert.ok(st.files.some((f) => f.name === `${id}.bin` && f.size === 2000));
+    assert.match(await rawGet(port, '/api/proofs', `evil.example:${port}`), /^HTTP\/1\.1 403/);
+    const del = await fetch(`${base}/api/proofs?name=${id}.bin`, { method: 'DELETE' });
+    assert.equal(del.status, 200);
+    assert.equal((await del.json()).status.count, before.count);
+  } finally {
+    ui.kill();
+  }
+});
+
+test('UI: a key file imported in the Wallets panel lands in .env; no response ever contains the key', async () => {
+  const { ui, port } = await startUi();
+  try {
     const base = `http://127.0.0.1:${port}`;
     const jwk = generateKeyPairSync('rsa', { modulusLength: 4096, publicExponent: 65537 }).privateKey.export({ format: 'jwk' });
     const address = createHash('sha256').update(Buffer.from(jwk.n, 'base64url')).digest('base64url');

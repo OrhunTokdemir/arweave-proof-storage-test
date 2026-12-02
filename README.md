@@ -38,7 +38,8 @@ npm run ui               # → http://127.0.0.1:8787
 
 In the UI:
 1. **Wallets & credits:** top up test credits with free devnet SOL.
-2. **Run:** **Dry run (free)**, then **Start…**.
+2. **Run:** under **Proofs**, import your `.bin` proof files or choose generated random proofs (real size, as hard to
+   compress); then **Dry run (free)** and **Start…**.
 3. **Results:** read the tables.
 4. **Find a proof:** look up a voter by receipt.
 
@@ -46,8 +47,8 @@ The same from the command line:
 
 ```bash
 npm run bench -- predict --max-exp 16        # free: prices for every method and size
-npm run bench -- run --max-exp 8             # dry run: plan + cost
-npm run bench -- run --max-exp 8 --yes       # upload to the Turbo test service + measure
+npm run bench -- run --max-exp 8 --proofs random          # dry run: plan + cost (or --proofs mine)
+npm run bench -- run --max-exp 8 --proofs random --yes    # upload to the Turbo test service + measure
 ```
 
 > `.env` holds wallet keys and is git-ignored. **AI agents and tools must never open or read it**
@@ -117,7 +118,7 @@ are mostly hashes and random field elements.
 | `scripts/build-release.mjs` | Release build: esbuild bundle, Node runtime, launchers, tar.gz / .deb / .zip, source archive |
 | `scripts/licenses.mjs`, `licenses/` | Third-party license inventory, license guard and license files for release packages |
 | `.github/workflows/` | `ci.yml` (tests on Ubuntu + Windows), `release.yml` (tag → pre-release) |
-| `uncompressed-ballots/`, `out/`, `post-processing/`, `bench-results/` | Data and results (git-ignored) |
+| `uncompressed-ballots/`, `out/`, `post-processing/`, `bench-results/` | Data and results (git-ignored); `uncompressed-ballots/` is the proofs folder ("my proofs") |
 
 ## License
 

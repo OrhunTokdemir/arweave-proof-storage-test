@@ -16,6 +16,7 @@
 import { build } from 'esbuild';
 import { inventory, checkLicenses, copySeparateModules, writeLicenseFiles, EXTERNAL_SHIPPED } from './licenses.mjs';
 import { renderGuide } from './render-guide.mjs';
+import { ensureProofFolder } from '../src/lib/proofdir.mjs';
 import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, rmSync, readFileSync, writeFileSync, readdirSync, existsSync, chmodSync, symlinkSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
@@ -27,7 +28,16 @@ const DIST = join(REPO, 'dist');
 const APP = join(DIST, 'app');
 const pkg = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'));
 const VERSION = pkg.version;
+// Portable packages: data/uncompressed-ballots/ with its README, so the proofs folder is there right after unpacking.
+const proofsFolder = (out, eol) => ensureProofFolder(join(out, 'data', 'uncompressed-ballots'), eol);
 const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { stdio: 'inherit', ...opts });
+// Windows PowerShell 5.1 for Expand/Compress-Archive. Drop PSModulePath: when started from a pwsh (7) step it lists
+// PowerShell 7's modules, whose Archive module calls .NET Core-only APIs and fails in 5.1. Stop on the first error.
+const powershell = (command) => {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k.toLowerCase() === 'psmodulepath') delete env[k];
+  sh('powershell', ['-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference = 'Stop'; ${command}`], { env });
+};
 const INVENTORY = join(DIST, 'licenses-inventory.json'); // with local package folders + bundled input files; for `source`
 
 async function bundle() {
@@ -213,6 +223,7 @@ async function packageFor(platform) {
     chmodSync(join(out, 'arweave-test-ui.desktop'), 0o755);
     chmodSync(join(out, 'node/bin/node'), 0o755);
     writeFileSync(join(out, 'portable'), 'Data lives in ./data next to this file. Delete this file to use ~/arweave-test instead.\n');
+    proofsFolder(out, '\n');
     sh('tar', ['-czf', join(DIST, `${name}.tar.gz`), '-C', DIST, name]);
     console.log(`wrote dist/${name}.tar.gz`);
     deb(out);
@@ -220,18 +231,20 @@ async function packageFor(platform) {
     const file = `node-v${ver}-win-x64.zip`;
     const zipFile = await nodeDist(file, ver);
     // Not `tar`: on GitHub's Windows runners Git's GNU tar may come first in PATH, and it can't read zip.
-    if (process.platform === 'win32') sh('powershell', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${zipFile}' -DestinationPath '${tmp}' -Force`]);
+    if (process.platform === 'win32') powershell(`Expand-Archive -LiteralPath '${zipFile}' -DestinationPath '${tmp}' -Force`);
     else sh('unzip', ['-q', zipFile, '-d', tmp]);
     const src = join(tmp, file.replace('.zip', ''));
+    if (!existsSync(join(src, 'node.exe'))) throw new Error(`extracting ${file} did not produce ${join(src, 'node.exe')}`);
     mkdirSync(join(out, 'node'), { recursive: true });
     cpSync(join(src, 'node.exe'), join(out, 'node/node.exe'));
     cpSync(join(src, 'LICENSE'), join(out, 'node/LICENSE'));
     writeFileSync(join(out, 'arweave-test.cmd'), LAUNCH_CMD);
     writeFileSync(join(out, 'start-ui.cmd'), START_CMD);
     writeFileSync(join(out, 'portable'), 'Data lives in .\\data next to this file. Delete this file to use %USERPROFILE%\\arweave-test instead.\r\n');
+    proofsFolder(out, '\r\n');
     const zip = join(DIST, `${name}.zip`);
     rmSync(zip, { force: true });
-    if (process.platform === 'win32') sh('powershell', ['-NoProfile', '-Command', `Compress-Archive -LiteralPath '${out}' -DestinationPath '${zip}'`]);
+    if (process.platform === 'win32') powershell(`Compress-Archive -LiteralPath '${out}' -DestinationPath '${zip}'`);
     else sh('zip', ['-qr', zip, name], { cwd: DIST });
     console.log(`wrote dist/${name}.zip`);
   } else {
@@ -249,6 +262,7 @@ function deb(portableDir) {
   mkdirSync(dirname(opt), { recursive: true });
   cpSync(portableDir, opt, { recursive: true });
   rmSync(join(opt, 'portable'));
+  rmSync(join(opt, 'data'), { recursive: true, force: true }); // installed: data (and the proofs folder) live in ~/arweave-test
   rmSync(join(opt, 'arweave-test-ui.desktop')); // the .deb has an app-menu entry instead
   mkdirSync(join(root, 'usr/share/applications'), { recursive: true });
   writeFileSync(join(root, 'usr/share/applications/arweave-test.desktop'), DESKTOP_DEB);

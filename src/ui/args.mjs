@@ -2,6 +2,7 @@
 // Kept apart from server.mjs so `npm test` can check it without starting the server.
 import { METHODS } from '../bench/methods.mjs';
 import { cleanNotes } from '../lib/common.mjs';
+import { SOURCES } from '../bench/datasets.mjs';
 
 export const RUN_CAP_EXP = 10;
 export const NOTES_MAX = 500;
@@ -15,7 +16,8 @@ export function runArgs(p) {
   const minExp = Number(p.minExp), maxExp = Number(p.maxExp), conc = Number(p.concurrency ?? 8);
   if (!(Number.isInteger(minExp) && Number.isInteger(maxExp) && minExp >= 3 && maxExp <= 16 && minExp <= maxExp)) throw new Error('sizes must be 2^3 … 2^16, min ≤ max');
   if (!(Number.isInteger(conc) && conc >= 1 && conc <= 16)) throw new Error('parallel uploads must be 1 … 16');
-  const args = ['run', '--methods', methods.join(','), '--min-exp', String(minExp), '--max-exp', String(maxExp), '--concurrency', String(conc)];
+  if (!SOURCES.includes(p.proofs)) throw new Error('choose the proofs: your proof files or generated random proofs');
+  const args = ['run', '--methods', methods.join(','), '--min-exp', String(minExp), '--max-exp', String(maxExp), '--concurrency', String(conc), '--proofs', p.proofs];
   if (maxExp > RUN_CAP_EXP) { if (!p.yesLarge) throw new Error(`sizes above 2^${RUN_CAP_EXP} need the "large run" tick`); args.push('--yes-large'); }
   if (methods.some((m) => METHODS[m]?.optIn)) { if (!p.permanent) throw new Error('mainnet uploads are permanent and public: tick "permanent"'); args.push('--mainnet', '--yes-permanent'); }
   if (p.pay402) {

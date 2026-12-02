@@ -19,13 +19,14 @@ import { sha256 } from '../lib/common.mjs';
 import { loadWallet, loadSolanaKey, solanaAddress, solanaRpcUrl } from '../lib/wallet.mjs';
 import { MAIN } from '../bench/pricing.mjs';
 import { METHODS, GATEWAYS, MAINNET_READ_GATEWAYS, KNOWN_NULLIFIER, KNOWN_PUBLISHER, findByReceipt, fetchProof } from '../bench/methods.mjs';
-import { realProofs, syntheticNullifier, REAL_MAX_EXP } from '../bench/datasets.mjs';
+import { listProofs, syntheticNullifier } from '../bench/datasets.mjs';
 import { retry, now, round } from '../bench/metrics.mjs';
 import { evmAddress, usdcBalance, makePayer } from '../bench/x402.mjs';
 import { perVoter, projection } from '../bench/report.mjs';
 import { runArgs, RUN_CAP_EXP, AR_CAP_MAX } from './args.mjs';
 import { arWalletWinston, arAddressWinston, WINSTON_PER_AR } from '../lib/arpay.mjs';
 import { importArweaveJwk, removeArweave, saveKeys, keyStatus } from '../lib/envfile.mjs';
+import { proofStatus, saveProof, removeProof, openProofDir, PROOF_MAX_BYTES } from '../lib/proofstore.mjs';
 
 const PORT = Number(process.env.UI_PORT ?? 8787);
 const HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
@@ -46,6 +47,17 @@ async function body(req, max = 100_000) {
   for await (const c of req) { s += c; if (s.length > max) throw new Error('body too large'); }
   // Generic message: JSON.parse errors quote the input, which may be key material.
   try { return s ? JSON.parse(s) : {}; } catch { throw new Error('invalid JSON'); }
+}
+/** Raw request body (a proof file), at most `max` bytes. */
+async function rawBody(req, max) {
+  const parts = [];
+  let n = 0;
+  for await (const c of req) {
+    n += c.length;
+    if (n > max) throw Object.assign(new Error(`the file is larger than ${max / 1024 / 1024} MB`), { code: 413 });
+    parts.push(c);
+  }
+  return Buffer.concat(parts);
 }
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 const publisherOf = (solAddr) => createHash('sha256').update(bs58.decode(solAddr)).digest('base64url');
@@ -193,7 +205,9 @@ function findExamples(solPublisher) {
   for (const r of res.runs ?? []) {
     if (!r.electionId || r.error || METHODS[r.method]?.layout !== 'chunked') continue;
     let names = [];
-    try { names = r.exp <= REAL_MAX_EXP ? realProofs().slice(0, 3).map((p) => p.name.replace(/\.bin$/, '')) : [0, 1, 2].map((i) => syntheticNullifier(i)); } catch { /* proof dir missing */ }
+    // Older runs say real/synthetic (real up to 2^7); newer ones mine/random.
+    const mine = r.data ? r.data === 'mine' || r.data === 'real' : r.exp <= 7;
+    try { names = mine ? listProofs().slice(0, 3).map((p) => p.name.replace(/\.bin$/, '')) : [0, 1, 2].map((i) => syntheticNullifier(i)); } catch { /* proof dir unreadable */ }
     out.rows.push({ network: 'dev', exp: r.exp, electionId: r.electionId, owner: r.owner ?? solPublisher ?? '', nullifiers: names, run: latest.dir });
   }
   return out;
@@ -318,6 +332,20 @@ async function route(req, res) {
     }
     return bad(res, 'not found', 404);
   }
+  if (path.startsWith('/api/proofs')) {
+    // The proofs folder: this machine only. Names are checked in proofstore.mjs (no paths), the folder is fixed.
+    if (!LOOPBACK.has(req.socket.remoteAddress)) return bad(res, 'forbidden', 403);
+    if (M === 'GET' && path === '/api/proofs') return send(res, 200, proofStatus());
+    if (M === 'POST' && path === '/api/proofs/open') { openProofDir(); return send(res, 200, { ok: true }); }
+    if (path === '/api/proofs' && (M === 'POST' || M === 'DELETE')) {
+      if (job?.status === 'running') return bad(res, `a ${job.kind} is running; change the proofs when it is done`, 409);
+      const name = url.searchParams.get('name') ?? '';
+      if (M === 'DELETE') { removeProof(name); return send(res, 200, { ok: true, status: proofStatus() }); }
+      const result = saveProof(name, await rawBody(req, PROOF_MAX_BYTES));
+      return send(res, 200, { ok: true, result });
+    }
+    return bad(res, 'not found', 404);
+  }
   if (M === 'GET' && path === '/api/job') {
     let results = null;
     if (job?.dir && existsSync(join(RESULTS, job.dir, 'results.json'))) results = JSON.parse(readFileSync(join(RESULTS, job.dir, 'results.json'), 'utf8'));
@@ -419,9 +447,12 @@ const server = http.createServer(async (req, res) => {
   // Only this machine, only this page: blocks DNS rebinding and cross-site requests from other tabs.
   if (!HOSTS.has(req.headers.host ?? '')) return bad(res, 'forbidden host', 403);
   if (req.headers.origin && !ORIGINS.has(req.headers.origin)) return bad(res, 'forbidden origin', 403);
-  if (req.method === 'POST' && !String(req.headers['content-type'] ?? '').startsWith('application/json')) return bad(res, 'JSON only', 415);
+  // POST bodies are JSON, except a proof file (octet-stream): neither type can be sent cross-site without a preflight.
+  const type = String(req.headers['content-type'] ?? '');
+  const proofUpload = req.method === 'POST' && new URL(req.url, 'http://x').pathname === '/api/proofs';
+  if (req.method === 'POST' && !type.startsWith(proofUpload ? 'application/octet-stream' : 'application/json')) return bad(res, proofUpload ? 'send the file as application/octet-stream' : 'JSON only', 415);
   try { await route(req, res); } catch (e) {
-    if (!res.headersSent) bad(res, String(e?.message ?? e), e?.code === 409 ? 409 : 400);
+    if (!res.headersSent) bad(res, String(e?.message ?? e), [404, 409, 413].includes(e?.code) ? e.code : 400);
   }
 });
 server.listen(PORT, '127.0.0.1', () => console.log(`Benchmark UI: http://127.0.0.1:${PORT}  (Ctrl+C stops it and any running job)`));

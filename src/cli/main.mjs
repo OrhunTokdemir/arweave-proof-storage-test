@@ -1,7 +1,7 @@
 // One entry point for every command: `arweave-test <command> [args]` (release launchers call this file).
 // It picks the data folder, then runs src/cli/<command>.mjs (or the UI server) with the remaining args.
 //
-// Data folder (where .env, local.config.json, uncompressed-ballots/, out/, bench-results/ live):
+// Data folder (where .env, local.config.json, uncompressed-ballots/ (your proofs), out/, bench-results/ live):
 //   1. ARWEAVE_TEST_HOME, if set;
 //   2. release with a `portable` marker (the .tar.gz / .zip): <extracted folder>/data;
 //   3. release with an `installed` marker (the .deb in /opt, read-only): ~/arweave-test;
@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, copyFileSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ensureProofFolder, PROOF_DIR_NAME } from '../lib/proofdir.mjs';
 
 const CLI_DIR = dirname(fileURLToPath(import.meta.url)); // <app>/src/cli
 const APP = resolve(CLI_DIR, '..', '..'); // <app>
@@ -54,6 +55,8 @@ if (home) {
     if (!existsSync(join(home, f)) && existsSync(join(APP, f))) copyFileSync(join(APP, f), join(home, f));
   }
 }
+// The default proofs folder (with a README), so there is a visible place for proof files from the first start.
+try { ensureProofFolder(join(home ?? APP, PROOF_DIR_NAME)); } catch { /* read-only or odd folder: the UI says where */ }
 
 if (cmd === 'version' || cmd === '--version') {
   console.log(version());

@@ -82,3 +82,7 @@ test('the package has a double-clickable UI starter for its platform', { skip: s
     if (existsSync(join(PKG, 'portable'))) assert.ok(existsSync(join(PKG, 'arweave-test-ui.desktop')), 'arweave-test-ui.desktop');
   }
 });
+
+test('a portable package ships the proofs folder with its README', { skip: skip || (!(PKG && existsSync(join(PKG, 'portable'))) && 'not inside a portable package') }, () => {
+  assert.match(readFileSync(join(PKG, 'data', 'uncompressed-ballots', 'README.txt'), 'utf8'), /Put your proof files here/);
+});

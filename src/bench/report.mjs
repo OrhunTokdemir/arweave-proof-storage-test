@@ -146,7 +146,7 @@ function metaLines(res) {
     `Started ${m.started}, finished ${m.finished ?? '—'}. Command: \`${m.command}\`.`,
     `Machine: ${m.sys.cpu} (${m.sys.cores} cores, ${m.sys.ramGiB} GiB), ${m.sys.platform}, Node ${m.sys.node}.`,
     p ? `Prices at ${p.at}: mainnet ${fmt(Math.round(p.main.perByte * 2 ** 30))} winc/GiB + ${fmt(Math.round(p.main.perItem))} winc/item, dev ${fmt(Math.round(p.dev.perByte * 2 ** 30))} winc/GiB; 1 devnet SOL = ${fmt(p.dev.wincPerSol)} winc; 1 AR = ${fmt(p.main.wincPerAr)} winc via Turbo; free tier mainnet ${fmt(p.main.freeMaxItem)} B/item, remaining ${fmt(p.main.freeRemaining)} B; dev ${fmt(p.dev.freeMaxItem)} B/item, remaining ${fmt(p.dev.freeRemaining)} B.` : '',
-    'Rows with data = synthetic use seeded random bytes with the real size distribution (≈6% larger after zstd than real proofs). "wire" = signed data items incl. headers and tags. Estimates use measured medians when available, else defaults.',
+    'data = mine: the proof files from the proofs folder; random: generated proofs of real size, about as hard to compress as real ones (zstd ≈ 0.96). Older runs: real (up to 2^7) and synthetic (random bytes, ≈ 4% larger after zstd than real proofs). "wire" = signed data items incl. headers and tags. Estimates use measured medians when available, else defaults.',
   ].filter(Boolean);
 }
 

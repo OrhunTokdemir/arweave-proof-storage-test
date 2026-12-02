@@ -1,11 +1,14 @@
 // Benchmark every storage method over 2^k proofs. See README "Benchmark".
-//   node src/cli/bench.mjs predict [--min-exp 3] [--max-exp 16] [--concurrency 8]
+//   node src/cli/bench.mjs predict [--min-exp 3] [--max-exp 16] [--concurrency 8] [--proofs mine|random]
 //   node src/cli/bench.mjs topup <SOL> [--yes]            devnet SOL → Turbo TEST credits
 //   node src/cli/bench.mjs topup-ar <AR> [--yes]          real AR → Turbo MAINNET credits (Arweave wallet)
-//   node src/cli/bench.mjs run --methods dev-chunked,mainnet-read[,arlocal,dev-batch] [--min-exp 3] [--max-exp 10] [--concurrency 8] [--notes "<text>"] [--yes]
+//   node src/cli/bench.mjs run --methods dev-chunked,mainnet-read[,arlocal,dev-batch] [--min-exp 3] [--max-exp 10] [--concurrency 8] [--proofs mine|random] [--notes "<text>"] [--yes]
 //   node src/cli/bench.mjs run --methods mainnet-free --mainnet --yes-permanent [--pay-ar --max-ar <AR>] ...   (permanent, public, opt-in)
 //   node src/cli/bench.mjs report <results.json>
 //   node src/cli/bench.mjs status <results.json>
+// --proofs: mine = the proof files in the proofs folder (<data>/uncompressed-ballots, or BENCH_PROOF_DIR); random =
+// generated proofs of real size and compressibility. Without it: mine if the folder holds enough, else run stops
+// (predict falls back to random sizes and says so). See src/bench/datasets.mjs.
 // Keys come from .env via lib/wallet.mjs; only public addresses are ever printed.
 import { mkdirSync, writeFileSync, appendFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -13,7 +16,7 @@ import { TurboFactory, developmentTurboConfiguration } from '@ardrive/turbo-sdk'
 import { Connection, PublicKey, LAMPORTS_PER_SOL } from '@solana/web3.js';
 import { loadWallet, loadSolanaKey, solanaAddress, solanaRpcUrl } from '../lib/wallet.mjs';
 import { compress, cleanNotes } from '../lib/common.mjs';
-import { dataset, datasetSizes, isSynthetic } from '../bench/datasets.mjs';
+import { dataset, datasetSizes, chooseSource } from '../bench/datasets.mjs';
 import { pricingSnapshot, itemOverhead, MAIN, DEV } from '../bench/pricing.mjs';
 import { METHODS, SAMPLE_TAGS, DEFAULT_SPEED, predict, write, read, lookup, availability, confirmed, mainnetRead, mainnetLookup, GATEWAYS, proofIdOf } from '../bench/methods.mjs';
 import { now, rssSampler, sysInfo, mb, rate, round, pct, pollUntil, retry } from '../bench/metrics.mjs';
@@ -33,6 +36,7 @@ const opt = (name, def) => {
 };
 const minExp = Number(opt('min-exp', 3));
 const concurrency = Number(opt('concurrency', 8));
+const proofsOpt = opt('proofs', undefined); // mine | random; see chooseSource()
 const RESULTS_DIR = root('bench-results');
 // --json: machine-readable lines for the web UI (@@plan, @@quote, @@dir, @@error), next to the normal output.
 const JSON_OUT = flag('json');
@@ -110,12 +114,12 @@ function predictAll(methodIds, expRange, ctx) {
   const rows = [];
   for (const exp of expRange) {
     const n = 2 ** exp;
-    const sizes = datasetSizes(n);
+    const sizes = datasetSizes(n, { source: ctx.source });
     const raw = sizes.reduce((a, s) => a + s.raw, 0);
     const z = sizes.reduce((a, s) => a + s.z, 0);
     for (const id of methodIds) {
       const p = predict(id, sizes, { ...ctx, speed: ctx.speeds[id] ?? DEFAULT_SPEED });
-      rows.push({ exp, n, data: isSynthetic(n) ? 'synthetic' : 'real', rawMB: mb(raw), zMB: mb(z), wireMB: mb(p.wireBytes), ...p });
+      rows.push({ exp, n, data: ctx.source, rawMB: mb(raw), zMB: mb(z), wireMB: mb(p.wireBytes), ...p });
     }
   }
   return rows;
@@ -125,7 +129,10 @@ function predictAll(methodIds, expRange, ctx) {
 async function cmdPredict() {
   const maxExp = Number(opt('max-exp', 16));
   const c = clients();
-  const { res, dir, save } = newResults(`predict --min-exp ${minExp} --max-exp ${maxExp}`);
+  const { source, note } = chooseSource(proofsOpt, 2 ** maxExp, { fallback: true });
+  console.log(`proofs: ${source}${note ? ` (${note})` : ''}`);
+  const { res, dir, save } = newResults(`predict --min-exp ${minExp} --max-exp ${maxExp} --proofs ${source}`);
+  res.meta.proofs = source;
   console.log(`addresses: solana ${c.solanaAddress ?? `(${c.solanaError})`}; arweave key ${c.jwk ? 'loaded' : `(${c.arweaveError})`}`);
   res.pricing = await pricingSnapshot(c);
   const overhead = await overheads();
@@ -133,7 +140,7 @@ async function cmdPredict() {
   const speeds = measuredSpeeds();
   res.meta.speeds = Object.keys(speeds).length ? speeds : { default: DEFAULT_SPEED };
   const range = Array.from({ length: maxExp - minExp + 1 }, (_, i) => minExp + i);
-  res.predict = predictAll(Object.keys(METHODS), range, { pricing: res.pricing, overhead, speeds, concurrency });
+  res.predict = predictAll(Object.keys(METHODS), range, { pricing: res.pricing, overhead, speeds, concurrency, source });
   res.meta.finished = new Date().toISOString();
   save();
   for (const id of Object.keys(METHODS)) {
@@ -145,7 +152,7 @@ async function cmdPredict() {
   let free = res.pricing.dev.freeRemaining ?? res.pricing.dev.freeLifetime;
   let winc = 0;
   for (const exp of runRange) for (const id of DEFAULT_METHODS.split(',').filter((x) => METHODS[x])) {
-    const p = predict(id, datasetSizes(2 ** exp), { pricing: res.pricing, overhead, speeds, concurrency, freeLeft: free });
+    const p = predict(id, datasetSizes(2 ** exp, { source }), { pricing: res.pricing, overhead, speeds, concurrency, freeLeft: free });
     free = Math.max(0, free - p.freeBytes);
     winc += p.chargedWinc;
   }
@@ -216,6 +223,8 @@ async function cmdRun() {
     if (!(maxAr > 0)) throw new Error('--pay-ar needs --max-ar <cap in AR>, e.g. --max-ar 0.05');
     if (!ids.some((id) => METHODS[id]?.env === 'main')) throw new Error('--pay-ar only pays mainnet uploads: add the mainnet-free method');
   }
+  const { source, note } = chooseSource(proofsOpt, 2 ** maxExp);
+  console.log(`proofs: ${source}${note ? ` (${note})` : ''}`);
   const c = clients();
   if (ids.some((id) => METHODS[id]?.env === 'dev') && !c.devTurbo) throw new Error(`Solana key: ${c.solanaError}`);
   if (ids.some((id) => METHODS[id]?.env === 'main') && !c.mainTurbo) throw new Error(`Arweave key: ${c.arweaveError}`);
@@ -232,7 +241,7 @@ async function cmdRun() {
   const need = { dev: 0, main: 0 };
   for (const exp of range) for (const id of uploadIds) {
     const env = METHODS[id].env;
-    const p = predict(id, datasetSizes(2 ** exp), { pricing, overhead, speeds, concurrency: concurrencyFor(2 ** exp), speed: speeds[id] ?? DEFAULT_SPEED, freeLeft: free[env] ?? 0 });
+    const p = predict(id, datasetSizes(2 ** exp, { source }), { pricing, overhead, speeds, concurrency: concurrencyFor(2 ** exp), speed: speeds[id] ?? DEFAULT_SPEED, freeLeft: free[env] ?? 0 });
     if (env in free) { free[env] = Math.max(0, free[env] - p.freeBytes); need[env] += p.chargedWinc; }
     plan.push({ method: id, exp, n: 2 ** exp, concurrency: concurrencyFor(2 ** exp), ...p, wireMB: mb(p.wireBytes) });
   }
@@ -256,7 +265,7 @@ async function cmdRun() {
         : arNeeded > maxAr ? `mainnet plan needs ≈ ${arNeeded} AR, above --max-ar ${maxAr}`
           : arWallet != null && arNeeded > arWallet ? `not enough AR in the Arweave wallet: needs ≈ ${arNeeded} AR, has ${arWallet} AR` : null;
   emit('plan', {
-    methods: ids, minExp, maxExp, concurrency, pay402, maxUsdc: pay402 ? maxUsdc : null, rows: plan,
+    methods: ids, minExp, maxExp, concurrency, proofs: source, pay402, maxUsdc: pay402 ? maxUsdc : null, rows: plan,
     need, have: { dev: pricing.dev.balanceWinc ?? null, main: pricing.main.balanceWinc ?? null },
     wincPerSol: pricing.dev.wincPerSol, usdPerWincDev: pricing.dev.usdPerWinc, needSol: round(need.dev / pricing.dev.wincPerSol, 6),
     x402MaxUsdc: x402Max, payAr, maxAr: payAr ? maxAr : null, arNeeded, arWallet, wincPerAr: pricing.main.wincPerAr ?? null,
@@ -270,6 +279,7 @@ async function cmdRun() {
   emit('dir', dir);
   res.pricing = pricing;
   res.meta.overhead = overhead;
+  res.meta.proofs = source;
   res.meta.addresses = { solana: c.solanaAddress ?? null, evm: payer?.address ?? null };
   if (payer) res.meta.x402 = { capUsdc: maxUsdc, spentUsdc: 0, payments: 0 };
   const arPayer = payAr ? makeArPayer({ turbo: c.mainTurbo, maxAr, walletWinston: () => arWalletWinston(c.jwk), log: (l) => console.log(l) }) : null;
@@ -296,7 +306,7 @@ async function cmdRun() {
 
   for (const exp of range) {
     const n = 2 ** exp;
-    const proofs = dataset(n);
+    const proofs = dataset(n, { source });
     const tc = now();
     const zs = proofs.map((p) => compress(p.bytes).length);
     const compressMs = round(now() - tc, 0);
@@ -307,7 +317,7 @@ async function cmdRun() {
       const conc = concurrencyFor(n);
       // One election per row: real proofs repeat across sizes, so the Election-Id keeps each lookup unambiguous.
       const electionId = `bench-${res.meta.started.replace(/[:.]/g, '-')}-${id}-2e${exp}`;
-      const row = { method: id, exp, n, data: isSynthetic(n) ? 'synthetic' : 'real', rawMB: mb(raw), zMB: mb(z), compressMs, concurrency: conc, electionId };
+      const row = { method: id, exp, n, data: source, rawMB: mb(raw), zMB: mb(z), compressMs, concurrency: conc, electionId };
       const pred = plan.find((p) => p.method === id && p.exp === exp);
       row.predictedWinc = pred?.chargedWinc ?? null;
       const rss = rssSampler();
@@ -414,7 +424,7 @@ async function cmdTopupAr() {
 
 const commands = { predict: cmdPredict, topup: cmdTopup, 'topup-ar': cmdTopupAr, run: cmdRun, report: cmdReport, status: cmdStatus };
 if (!commands[cmd]) {
-  console.log('usage: node src/cli/bench.mjs predict | topup <SOL> [--yes] | topup-ar <AR> [--yes] | run --methods <list> [--pay-ar --max-ar <AR>] [--yes] | report <results.json> | status <results.json>');
+  console.log('usage: node src/cli/bench.mjs predict | topup <SOL> [--yes] | topup-ar <AR> [--yes] | run --methods <list> [--proofs mine|random] [--pay-ar --max-ar <AR>] [--yes] | report <results.json> | status <results.json>');
   process.exit(1);
 }
 try {

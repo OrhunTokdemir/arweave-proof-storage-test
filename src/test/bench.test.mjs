@@ -64,7 +64,7 @@ test('projection: nothing to project without successful rows', () => {
   assert.deepEqual(projection({ runs: [{ error: 'x' }] }), []);
 });
 
-const ok = { methods: ['dev-chunked'], minExp: 3, maxExp: 5, concurrency: 8 };
+const ok = { methods: ['dev-chunked'], minExp: 3, maxExp: 5, concurrency: 8, proofs: 'random' };
 
 test('runArgs: valid input becomes CLI arguments without --yes', () => {
   const a = runArgs(ok);
@@ -81,6 +81,14 @@ test('runArgs: rejects bad sizes, concurrency, unknown methods and missing ticks
   assert.throws(() => runArgs({ ...ok, methods: ['mainnet-free'] }), /permanent/);
   assert.throws(() => runArgs({ ...ok, methods: ['mainnet-l1'] }), /predict-only/);
   assert.throws(() => runArgs({ ...ok, pay402: true, maxUsdc: 6 }), /USDC/);
+});
+
+test('runArgs: the proof source must be chosen (mine or random) and is passed on', () => {
+  for (const proofs of [undefined, '', 'real', '--yes', ['mine']]) assert.throws(() => runArgs({ ...ok, proofs }), /choose the proofs/);
+  for (const proofs of ['mine', 'random']) {
+    const a = runArgs({ ...ok, proofs });
+    assert.equal(a[a.indexOf('--proofs') + 1], proofs);
+  }
 });
 
 test('runArgs: notes are capped and passed as one argument, so they can never act as a flag', () => {

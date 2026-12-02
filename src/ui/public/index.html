@@ -32,6 +32,23 @@
     <h2>Run a benchmark</h2>
     <p class="hint">Each proof is stored as its own items (≤ 100 KB zstd chunks + an index), tagged with its nullifier. A run uploads 2^min … 2^max proofs, measures upload, “find my proof by receipt” for 32 voters, and a full restore of every proof. Uploads to the Turbo test service are paid with devnet SOL credits.</p>
     <form id="run-form" class="form">
+      <fieldset id="proofs-box" aria-describedby="proofs-hint">
+        <legend>Proofs</legend>
+        <p class="hint" id="proofs-hint">Which proofs to upload. Your own proof files are kept in the proofs folder in your data folder; each file's name (<code>&lt;nullifier&gt;.bin</code>) becomes the proof's id. Generated proofs need nothing: they have the size of real ballot proofs and are as hard to compress.</p>
+        <div class="wide" role="radiogroup" aria-label="Proofs to use">
+          <label class="methods-row check"><input type="radio" name="proofs" value="mine"> My proof files <span class="count" id="proofs-count"></span></label>
+          <label class="methods-row check"><input type="radio" name="proofs" value="random"> Generated random proofs (≈ 123 KB each, as hard to compress as real ones)</label>
+        </div>
+        <div class="proof-import" id="proof-drop">
+          <label class="filebtn"><input type="file" id="proof-files" accept=".bin,application/octet-stream" multiple> Import proof files…</label>
+          <label class="filebtn"><input type="file" id="proof-folder" webkitdirectory multiple> Import a folder…</label>
+          <button type="button" id="proof-open">Open folder</button>
+          <span class="hint">or drop .bin files here</span>
+        </div>
+        <p class="hint mono" id="proofs-dir"></p>
+        <div id="proofs-msg" class="wide"></div>
+        <details id="proofs-list-box" class="wide" hidden><summary>Files in the folder</summary><div id="proofs-list"></div></details>
+      </fieldset>
       <fieldset>
         <legend>Methods</legend>
         <div id="methods"></div>

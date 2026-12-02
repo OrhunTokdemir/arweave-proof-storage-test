@@ -301,6 +301,7 @@ function runParams() {
     yesLarge: f.yesLarge.checked, permanent: f.permanent?.checked ?? false,
     pay402: f.pay402.checked, maxUsdc: Number(f.maxUsdc.value), notes: f.notes.value,
     payAr: !$('#ar-pay').hidden && f.payAr.checked, maxAr: Number(f.maxAr.value),
+    proofs: $('input[name="proofs"]:checked', f)?.value,
   };
 }
 runForm.addEventListener('input', () => {
@@ -309,7 +310,10 @@ runForm.addEventListener('input', () => {
   $('#perm-row').hidden = !$('input[value="mainnet-free"]', runForm)?.checked;
   $('#ar-pay').hidden = !$('input[value="mainnet-free"]', runForm)?.checked;
   const p = runParams();
-  $('#size-hint').textContent = `${nf(2 ** p.minExp)} … ${nf(2 ** p.maxExp)} proofs of ≈ 120 KB each (real proofs up to 2^7, seeded synthetic above).`;
+  const need = 2 ** p.maxExp;
+  $('#size-hint').textContent = `${nf(2 ** p.minExp)} … ${nf(need)} proofs of ≈ 120 KB each, ${p.proofs === 'mine' ? 'your proof files' : p.proofs === 'random' ? 'generated' : 'choose the proofs above'}.`
+    + (p.proofs === 'mine' && proofCount < need ? ` 2^${p.maxExp} needs ${nf(need)} proofs and the folder has ${nf(proofCount)}: import more, lower the size, or choose generated proofs.` : '');
+  if (p.proofs) store.set('proofs', p.proofs);
 });
 runForm.addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -330,6 +334,7 @@ function renderPlan(plan, error) {
   const tot = rows.reduce((a, r) => ({ items: a.items + r.items, wireMB: a.wireMB + r.wireMB, chargedWinc: a.chargedWinc + r.chargedWinc, sol: a.sol + (r.sol ?? 0), estUploadS: a.estUploadS + r.estUploadS, estRetrieveS: a.estRetrieveS + r.estRetrieveS }), { items: 0, wireMB: 0, chargedWinc: 0, sol: 0, estUploadS: 0, estRetrieveS: 0 });
   $('#plan').replaceChildren(
     h('h3', {}, 'Plan and predicted cost'),
+    plan.proofs ? h('p', {}, `Proofs: ${plan.proofs === 'mine' ? 'your proof files from the proofs folder' : 'generated random proofs (real size, as hard to compress)'}.`) : '',
     table([
       { h: 'Method', v: (r) => r.method ?? '', l: true }, { h: 'Size', v: (r) => (r._isTotal ? 'Total' : pow(r.exp)), l: true }, { h: 'Proofs', v: (r) => nf(r.n) },
       { h: 'Uploads', v: (r) => nf(r.items) }, { h: 'Data', v: (r) => mbf(r.wireMB) }, { h: 'Parallel', v: (r) => r.concurrency ?? '' },
@@ -366,6 +371,65 @@ function confirmDialog(title, lines, okLabel) {
   d.showModal();
   return new Promise((resolve) => d.addEventListener('close', () => resolve(d.returnValue === 'ok'), { once: true }));
 }
+
+// ---------------------------------------------------------------- Proofs (Run tab): import into the proofs folder
+let proofCount = 0;
+const kb = (b) => (b < 1e6 ? `${nf(b / 1000, 1)} KB` : `${nf(b / 1e6, 1)} MB`);
+function proofsMsg(...kids) { $('#proofs-msg').replaceChildren(...kids); }
+function renderProofs(st) {
+  proofCount = st.count;
+  $('#proofs-count').textContent = st.count ? `(${nf(st.count)} in the folder, ${kb(st.bytes)})` : '(none yet: import some below)';
+  $('#proofs-dir').textContent = `Proofs folder: ${st.dir}`;
+  const mine = $('input[name="proofs"][value="mine"]', runForm);
+  const random = $('input[name="proofs"][value="random"]', runForm);
+  mine.disabled = !st.count;
+  if (!$('input[name="proofs"]:checked', runForm) || (mine.checked && !st.count)) {
+    const want = store.get('proofs', st.count ? 'mine' : 'random');
+    (want === 'mine' && st.count ? mine : random).checked = true;
+  }
+  $('#proofs-list-box').hidden = !st.count;
+  $('#proofs-list').replaceChildren(table([
+    { h: 'File', v: (f) => f.name, mono: true, l: true }, { h: 'Size', v: (f) => kb(f.size) },
+    { h: '', v: (f) => h('button', { type: 'button', class: 'danger', onclick: () => removeProofFile(f.name) }, 'Remove') },
+  ], st.files));
+  runForm.dispatchEvent(new Event('input'));
+}
+async function loadProofs() {
+  try { renderProofs(await keysApi('GET', '/api/proofs')); } catch (ex) { proofsMsg(err(ex.message)); }
+}
+async function removeProofFile(name) {
+  if (!(await confirmDialog('Remove this proof file?', [`Deletes ${name} from the proofs folder on this computer. Anything already uploaded stays uploaded.`], 'Remove'))) return;
+  try { renderProofs((await keysApi('DELETE', `/api/proofs?name=${encodeURIComponent(name)}`)).status); proofsMsg(h('p', { class: 'ok', role: 'status' }, `✓ removed ${name}`)); } catch (ex) { proofsMsg(err(ex.message)); }
+}
+async function importProofs(files, fromFolder = false) {
+  const bins = files.filter((f) => f.name.toLowerCase().endsWith('.bin'));
+  const others = files.length - bins.length;
+  const done = { imported: 0, skipped: 0 };
+  const refused = [];
+  if (!bins.length) { proofsMsg(err(fromFolder ? 'no .bin files in that folder' : 'pick .bin proof files')); return; }
+  for (const [i, f] of bins.entries()) {
+    proofsMsg(h('p', { class: 'hint', role: 'status' }, `● importing ${i + 1} of ${bins.length}: ${f.name}`));
+    try {
+      const r = await fetch(`/api/proofs?name=${encodeURIComponent(f.name)}`, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: f });
+      const j = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+      if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`);
+      done[j.result] += 1;
+    } catch (ex) { refused.push(`${f.name}: ${ex.message}`); }
+  }
+  const line = `imported ${done.imported}, skipped ${done.skipped} (already there), refused ${refused.length}${others ? `; ${others} other file${others === 1 ? '' : 's'} ignored (not .bin)` : ''}`;
+  proofsMsg(h('p', { class: refused.length ? 'warn' : 'ok', role: 'status' }, `${refused.length ? '' : '✓ '}${line}`), refused.length ? h('ul', {}, ...refused.map((r) => h('li', {}, r))) : '');
+  await loadProofs();
+}
+for (const [id, folder] of [['#proof-files', false], ['#proof-folder', true]]) {
+  $(id).addEventListener('change', (e) => { const files = [...(e.target.files ?? [])]; e.target.value = ''; if (files.length) importProofs(files, folder); });
+}
+$('#proof-open').addEventListener('click', async () => {
+  try { await api('/api/proofs/open', {}); } catch (ex) { proofsMsg(err(ex.message)); }
+});
+const drop = $('#proof-drop');
+drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('drag'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('drag'));
+drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('drag'); const files = [...(e.dataTransfer?.files ?? [])]; if (files.length) importProofs(files); });
 
 // ---------------------------------------------------------------- Results tab
 let resultsList = [];
@@ -607,6 +671,7 @@ findForm.addEventListener('submit', async (e) => {
   try {
     meta = await api('/api/meta');
     buildMethods();
+    await loadProofs();
     runForm.dispatchEvent(new Event('input'));
     buildFindExamples();
     loadResults().then(buildPicker); // in the background: the tab switch below must not wait for it

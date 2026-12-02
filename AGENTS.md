@@ -110,6 +110,8 @@ All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.e
   `npm run guide` writes them into `docs/` (git-ignored); `build` renders into `dist/app/docs/`, and packages
   move the PDF to the top level. Launchers: `start-ui.cmd`, `start-ui.sh`, `arweave-test-ui.desktop`, and
   the .deb's menu entry, all using `app/wait-ui.mjs` (`WAIT_UI`, `START_*`, `DESKTOP_*` in build-release.mjs).
+- `scripts/release-local.mjs` (`npm run release:local [-- --no-install --no-pdf]`): the whole release build and its
+  tests on this machine, like release.yml, ending with SHA256SUMS.txt and an `npm audit` summary. No upload, tag or push.
 - `scripts/licenses.mjs`: release licensing.
   - `inventory()` lists packages from esbuild's metafile, plus `EXTERNAL_SHIPPED` (rpc-websockets, LGPL, copied
     unbundled into `app/node_modules` with its deps).

@@ -17,14 +17,19 @@ The release job fails, and nothing is published, if the tag doesn't equal `v` + 
 
 1. Update `"version"` in `package.json` (for example `0.2.0`), run `npm install --package-lock-only`
    so the lock file matches, and commit.
-2. Check locally (optional, but it's what CI does):
+2. Build and test everything locally (optional, but it's what CI does), in one command:
 
    ```bash
-   npm test
-   npm run build && CLI_APP=dist/app npm run test:cli
-   npm run package:linux        # dist/*.tar.gz and dist/*.deb (needs dpkg-deb)
-   npm run package:win          # dist/*.zip (cross-builds from Linux; needs unzip and zip)
+   npm run release:local                    # npm ci, tests, bundle, packages, source archive, SHA256SUMS.txt
+   npm run release:local -- --no-install    # same, reusing node_modules
+   npm run release:local -- --no-pdf        # allowed without Chrome/Edge (no USER_GUIDE.pdf)
    ```
+
+   `scripts/release-local.mjs` stops at the first failing step and names it. It tests the extracted package with
+   its own bundled Node, prints an `npm audit` summary, and lists the files in `dist/`. On Linux it builds the
+   tar.gz, the .deb (needs `dpkg-deb`) and the Windows zip (needs `unzip` and `zip`); on Windows, the zip. Single
+   steps: `npm test`, `npm run build`, `CLI_APP=dist/app npm run test:release`, `npm run package:linux`,
+   `npm run package:win`, `npm run source`.
 
    The build prints the user guide to PDF with headless Chrome, Chromium or Edge (found on `PATH`, or set
    `CHROME=<path>`). Without one it writes only the HTML guide and warns. The release workflow sets

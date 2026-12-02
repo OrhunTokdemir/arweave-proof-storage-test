@@ -608,6 +608,12 @@ tags, but the search filters by the publisher's address, so their items are neve
 model is applied to the same items. Upload speed and search latency depend on the service and
 gateway; the mainnet read tables show real mainnet gateway timings for comparison.
 
+**What license do the downloads have?** The source code is MIT. A release package bundles third-party code,
+including one GPL-3.0 library, so the package as a whole is GPL-3.0. Its full source is attached to the same release
+(`…-source.tar.gz`). `COPYING.md` in the package explains this, and `app/THIRD_PARTY_LICENSES.txt` lists every
+third-party license. You can use the tool freely either way. GPL-3.0 only matters if you redistribute the package
+itself: then you must pass on the source too.
+
 **Why can't devnet SOL pay for mainnet?** Turbo's test service and mainnet have separate credit
 ledgers; devnet SOL is free test money and only buys test credits. Mainnet needs real value: here,
 AR from the Arweave wallet you already use for uploads.

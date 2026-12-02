@@ -45,13 +45,53 @@ To try the whole pipeline without publishing, run **Release** by hand from the A
 ## What a package contains
 
 - `app/`: the esbuild bundle (`src/cli/*.mjs`, `src/ui/server.mjs`, shared `src/chunks/`), the UI's
-  `public/` files, README, user guide, LICENSE, `.env.example`, `local.config.example.json`.
-  About 8 MB; no `node_modules`.
+  `public/` files, README, user guide, `.env.example`, `local.config.example.json`, the license files below,
+  and `node_modules/` holding only the separately shipped LGPL module and its dependencies. About 8 MB.
 - `node/`: the official Node.js runtime of the version that built it (checked against nodejs.org's
   `SHASUMS256.txt`), with its LICENSE.
 - `arweave-test` (Linux) or `arweave-test.cmd` (Windows): the launcher, which calls `app/src/cli/main.mjs`.
 - `portable` (tar.gz and zip) or `installed` (.deb): the marker that decides where the data
   folder is (see the user guide, section 3).
 
-Optional native speed-ups of some dependencies (`bigint-buffer`, `bufferutil`, `utf-8-validate`) aren't
-bundled; those dependencies fall back to pure JS, exactly as when you run from source without building them.
+Optional native add-ons (`bufferutil`, `utf-8-validate`, and `bigint-buffer`'s compiled part) aren't shipped;
+the code that uses them falls back to pure JS, exactly as when you run from source without building them.
+
+## Licensing of release packages
+
+The repository's own code is **MIT** (`LICENSE`). A release package also contains third-party code, and one
+bundled dependency, `arweave-stream-tx` (pulled in by `@dha-team/arbundles`), is **GPL-3.0**. So each package
+**as a whole is distributed under GPL-3.0**, the standard way to ship a combined work that contains GPL code.
+This doesn't change the license of the project's files.
+
+Every package contains:
+
+| File | What |
+|---|---|
+| `LICENSE` (top level and `app/`) | The GNU GPL v3.0 text: the license of the package as a whole. |
+| `COPYING.md` | Plain summary: why GPL-3.0, the project's code stays MIT, where the source is. |
+| `app/LICENSE-MIT` | The project's own license. |
+| `app/THIRD_PARTY_LICENSES.txt` | Every third-party package (name, version, license, repository) with its full license and NOTICE text. If a package ships no license file, the standard text of its declared license is filled in with the copyright from its package.json. Full Apache-2.0, LGPL-3.0 and GPL-3.0 texts are at the end. |
+| `app/third-party.json` | The same list, machine-readable. |
+| `app/node_modules/rpc-websockets/` (+ deps) | The **LGPL-3.0** library, shipped unmodified and separately (not bundled) so users can replace it (LGPL §4). |
+| `node/LICENSE` | Node.js and its bundled components. |
+| `/usr/share/doc/arweave-test/copyright` | (.deb only) the summary, where Debian expects it. |
+
+**Corresponding source (GPL-3.0 §6).** Each release also carries `arweave-test-<version>-source.tar.gz`:
+- the tracked repository files at the tag;
+- `package-lock.json`;
+- `third_party_src/<package>@<version>/`: the exact source files of every bundled package, plus the complete
+  separately shipped modules;
+- `BUILD.md`.
+
+Attaching it to the same release page satisfies "equivalent access from the same place". Untracked files (`.env`,
+`local.config.json`, `tools/`, data) are never in it. Build it locally with `npm run source`. It uses the
+committed HEAD and warns about uncommitted changes.
+
+**License guard.** `npm run build` lists every package whose code ends up in the bundle (from esbuild's metafile)
+and **fails** on a license outside the allowlist in `scripts/licenses.mjs`, or on a package with no license
+information. If a dependency change trips it, read that package's license first. Add it to `ALLOWED` (or to
+`OVERRIDES`, for a package whose package.json lacks the field) only if it's compatible with distributing the
+package under GPL-3.0. `npm run test:release` (with `CLI_APP=dist/app`) checks the license files of a build.
+
+The vendored canonical texts are in `licenses/` (from Ubuntu's `/usr/share/common-licenses`). This section is a
+practical summary, not legal advice.

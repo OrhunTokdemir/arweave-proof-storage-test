@@ -4,8 +4,14 @@
 //        <platform> = linux-x64 | win-x64. Adds the official Node runtime (checksum-verified against nodejs.org's
 //        SHASUMS256.txt), launchers and a `portable` marker, then writes dist/arweave-test-<version>-<platform>.tar.gz
 //        (or .zip). On linux-x64 it also writes dist/arweave-test_<version>_amd64.deb when dpkg-deb is available.
+//   node scripts/build-release.mjs source
+//        GPL-3.0 corresponding source: dist/arweave-test-<version>-source.tar.gz (tracked repo files at HEAD, the exact
+//        source files of every bundled npm package, the separately shipped modules, BUILD.md).
 //   Env: NODE_DIST_VERSION (default: the Node running this script), DEB_MAINTAINER (default: generic).
+// Licensing (see scripts/licenses.mjs and COPYING.md in the output): packages are GPL-3.0 as a whole because they
+// contain GPL-3.0 code; the project's own code stays MIT; the build fails on any unexpected third-party license.
 import { build } from 'esbuild';
+import { inventory, checkLicenses, copySeparateModules, writeLicenseFiles, EXTERNAL_SHIPPED } from './licenses.mjs';
 import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, rmSync, readFileSync, writeFileSync, readdirSync, existsSync, chmodSync, symlinkSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
@@ -18,6 +24,7 @@ const APP = join(DIST, 'app');
 const pkg = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'));
 const VERSION = pkg.version;
 const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { stdio: 'inherit', ...opts });
+const INVENTORY = join(DIST, 'licenses-inventory.json'); // with local package folders + bundled input files; for `source`
 
 async function bundle() {
   rmSync(APP, { recursive: true, force: true });
@@ -25,8 +32,9 @@ async function bundle() {
     ...readdirSync(join(REPO, 'src/cli')).filter((f) => f.endsWith('.mjs')).map((f) => `src/cli/${f}`),
     'src/ui/server.mjs',
   ];
-  await build({
+  const result = await build({
     absWorkingDir: REPO,
+    metafile: true,
     entryPoints: entries.map((e) => ({ in: e, out: e.replace(/\.mjs$/, '') })),
     outdir: APP,
     outExtension: { '.js': '.mjs' },
@@ -37,10 +45,12 @@ async function bundle() {
     platform: 'node',
     target: 'node24',
     minify: false,
-    legalComments: 'linked',
+    legalComments: 'none', // full license texts go to THIRD_PARTY_LICENSES.txt instead
     logLevel: 'warning',
     // Optional native speed-ups; every dependency that uses them falls back to pure JS when they are missing.
-    external: ['bufferutil', 'utf-8-validate', 'bigint-buffer', 'pino-pretty', 'encoding'],
+    // EXTERNAL_SHIPPED (LGPL) is not bundled: it is copied into app/node_modules below, unmodified and replaceable.
+    // (bigint-buffer is bundled: it is a static import and loads its native add-on only inside a try/catch.)
+    external: ['bufferutil', 'utf-8-validate', 'pino-pretty', 'encoding', ...EXTERNAL_SHIPPED],
     // CommonJS dependencies inside an ESM bundle need require/__dirname.
     banner: {
       js: "import { createRequire as __cr } from 'node:module'; import { fileURLToPath as __fu } from 'node:url'; import { dirname as __dn } from 'node:path';\n"
@@ -48,7 +58,15 @@ async function bundle() {
     },
   });
   cpSync(join(REPO, 'src/ui/public'), join(APP, 'src/ui/public'), { recursive: true });
-  for (const f of ['LICENSE', 'README.md', '.env.example', 'local.config.example.json']) cpSync(join(REPO, f), join(APP, f));
+  for (const f of ['README.md', '.env.example', 'local.config.example.json']) cpSync(join(REPO, f), join(APP, f));
+  const pkgs = inventory(REPO, result.metafile);
+  checkLicenses(pkgs);
+  copySeparateModules(REPO, APP, pkgs);
+  writeLicenseFiles({ repo: REPO, app: APP, pkgs, licensesDir: join(REPO, 'licenses'), version: VERSION });
+  writeFileSync(INVENTORY, JSON.stringify(pkgs.map((p) => ({ ...p, modes: [...p.modes], dirs: Object.fromEntries([...p.dirs].map(([d, s]) => [d, [...s]])), shipDirs: [...p.shipDirs] })), null, 1));
+  const counts = {};
+  for (const p of pkgs) counts[p.license] = (counts[p.license] ?? 0) + 1;
+  console.log(`licenses ok: ${pkgs.length} third-party packages ${JSON.stringify(counts)}`);
   cpSync(join(REPO, 'docs/USER_GUIDE.md'), join(APP, 'docs/USER_GUIDE.md'));
   writeFileSync(join(APP, 'package.json'), JSON.stringify({ name: pkg.name, version: VERSION, type: 'module', private: true }, null, 2) + '\n');
   console.log(`bundled ${entries.length} entries into ${APP}`);
@@ -91,6 +109,8 @@ async function packageFor(platform) {
   rmSync(out, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
   cpSync(APP, join(out, 'app'), { recursive: true });
+  cpSync(join(APP, 'LICENSE'), join(out, 'LICENSE'));
+  cpSync(join(APP, 'COPYING.md'), join(out, 'COPYING.md'));
   const tmp = join(DIST, 'cache', `extract-${platform}`);
   rmSync(tmp, { recursive: true, force: true });
   mkdirSync(tmp, { recursive: true });
@@ -144,6 +164,10 @@ function deb(portableDir) {
   writeFileSync(join(opt, 'installed'), 'Installed from the .deb: data lives in ~/arweave-test (ARWEAVE_TEST_HOME overrides).\n');
   mkdirSync(join(root, 'usr/bin'), { recursive: true });
   symlinkSync('/opt/arweave-test/arweave-test', join(root, 'usr/bin/arweave-test'));
+  // Debian puts each package's licensing at /usr/share/doc/<package>/copyright.
+  const doc = join(root, 'usr/share/doc/arweave-test');
+  mkdirSync(doc, { recursive: true });
+  writeFileSync(join(doc, 'copyright'), `${readFileSync(join(opt, 'COPYING.md'), 'utf8')}\nFiles in /opt/arweave-test: LICENSE (GPL-3.0), app/LICENSE-MIT, app/THIRD_PARTY_LICENSES.txt, node/LICENSE.\n`);
   mkdirSync(join(root, 'DEBIAN'));
   const sizeKb = Math.ceil(Number(execFileSync('du', ['-sk', opt]).toString().split('\t')[0]));
   writeFileSync(join(root, 'DEBIAN/control'), [
@@ -159,14 +183,72 @@ function deb(portableDir) {
     '',
   ].join('\n'));
   const file = join(DIST, `arweave-test_${VERSION}_amd64.deb`);
-  sh('chmod', ['-R', 'u=rwX,go=rX', join(root, 'opt'), join(root, 'DEBIAN')]); // no group/world-writable files, whatever the umask
+  sh('chmod', ['-R', 'u=rwX,go=rX', join(root, 'opt'), join(root, 'usr/share'), join(root, 'DEBIAN')]); // no group/world-writable files, whatever the umask
   sh('chmod', ['755', join(opt, 'arweave-test'), join(opt, 'node/bin/node')]);
   sh('dpkg-deb', ['--root-owner-group', '--build', root, file]);
   rmSync(root, { recursive: true, force: true });
   console.log(`wrote dist/arweave-test_${VERSION}_amd64.deb`);
 }
 
+/** GPL-3.0 corresponding source for the packages built from this checkout. */
+async function source() {
+  if (!existsSync(INVENTORY)) await bundle();
+  const dirty = execFileSync('git', ['status', '--porcelain', '--untracked-files=no'], { cwd: REPO }).toString().trim();
+  if (dirty) console.log('warning: uncommitted changes are NOT in the source archive (it uses the committed HEAD)');
+  const name = `arweave-test-${VERSION}-source`;
+  const stage = join(DIST, 'cache', 'source');
+  const out = join(stage, name);
+  rmSync(stage, { recursive: true, force: true });
+  mkdirSync(out, { recursive: true });
+  // Tracked files only: never .env, local.config.json, tools/ or data folders.
+  const tarball = join(stage, 'head.tar');
+  execFileSync('git', ['archive', '--format=tar', '-o', tarball, 'HEAD'], { cwd: REPO });
+  sh('tar', ['-xf', tarball, '-C', out]);
+  rmSync(tarball);
+  const pkgs = JSON.parse(readFileSync(INVENTORY, 'utf8'));
+  let files = 0;
+  for (const p of pkgs) {
+    const dst = join(out, 'third_party_src', `${p.name.replace('/', '__')}@${p.version}`);
+    for (const [rel, inputs] of Object.entries(p.dirs)) {
+      const src = join(REPO, rel);
+      if (p.shipDirs.includes(rel)) { // separately shipped module: the whole package (it is shipped whole)
+        cpSync(src, dst, { recursive: true, filter: (f) => !f.slice(src.length).includes('node_modules') });
+      }
+      if (!inputs.length) continue;
+      for (const f of [...new Set([...inputs, 'package.json', ...p.files])]) {
+        mkdirSync(dirname(join(dst, f)), { recursive: true });
+        cpSync(join(src, ...f.split('/')), join(dst, ...f.split('/')));
+        files++;
+      }
+    }
+  }
+  writeFileSync(join(out, 'BUILD.md'), `# Building arweave-test ${VERSION} from source
+
+This archive is the complete corresponding source of the arweave-test ${VERSION} release packages (GPL-3.0, see
+COPYING.md inside a package).
+
+- Project source: everything outside \`third_party_src/\` (MIT, see LICENSE).
+- \`third_party_src/<package>@<version>/\`: the exact source files of each third-party package that the release
+  bundles (as used by the build), plus its package.json and license files; separately shipped modules are complete.
+- \`package-lock.json\` pins every dependency version.
+
+Rebuild (Node.js 24, as in the release; the official runtime is downloaded and checksum-verified by the script):
+
+    npm ci
+    npm run build                 # dist/app
+    npm run package:linux         # dist/*.tar.gz, dist/*.deb
+    npm run package:win           # dist/*.zip
+
+\`npm ci\` fetches the same versions from the npm registry; the copies under third_party_src/ let you inspect or
+modify them without it.
+`);
+  sh('tar', ['-czf', join(DIST, `${name}.tar.gz`), '-C', stage, name]);
+  rmSync(stage, { recursive: true, force: true });
+  console.log(`wrote dist/${name}.tar.gz (${pkgs.length} third-party packages, ${files} bundled source files)`);
+}
+
 const [step, arg] = process.argv.slice(2);
 if (!step || step === 'bundle') await bundle();
 else if (step === 'package') await packageFor(arg);
-else throw new Error('usage: node scripts/build-release.mjs [bundle | package <linux-x64|win-x64>]');
+else if (step === 'source') await source();
+else throw new Error('usage: node scripts/build-release.mjs [bundle | package <linux-x64|win-x64> | source]');

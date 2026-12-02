@@ -114,6 +114,17 @@ are mostly hashes and random field elements.
 | `src/cli/` | Commands: `prepare`, `whoami`, `upload`, `status`, `fetch`, `bench`, `sol-devnet`, `turbo-ar`, `ar-l1`, `arlocal-test` |
 | `src/ui/` | Local web UI: `server.mjs`, `args.mjs` (run-parameter validation), `public/` |
 | `src/test/` | Offline tests (`npm test`): unit tests and CLI tests (`cli.test.mjs`, fixture in `fixtures/`) |
-| `scripts/build-release.mjs` | Release build: esbuild bundle, Node runtime, launchers, tar.gz / .deb / .zip |
+| `scripts/build-release.mjs` | Release build: esbuild bundle, Node runtime, launchers, tar.gz / .deb / .zip, source archive |
+| `scripts/licenses.mjs`, `licenses/` | Third-party license inventory, license guard and license files for release packages |
 | `.github/workflows/` | `ci.yml` (tests on Ubuntu + Windows), `release.yml` (tag → pre-release) |
 | `uncompressed-ballots/`, `out/`, `post-processing/`, `bench-results/` | Data and results (git-ignored) |
+
+## License
+
+The source code in this repository is **MIT** ([LICENSE](LICENSE)).
+
+The **release packages** (tar.gz, .deb, .zip) bundle third-party code, including one GPL-3.0 dependency
+(`arweave-stream-tx`, via `@dha-team/arbundles`). So each package as a whole is distributed under **GPL-3.0**, with
+its complete source attached to the same release (`…-source.tar.gz`). Every package lists all third-party licenses in
+`THIRD_PARTY_LICENSES.txt`. Details: [docs/RELEASING.md](docs/RELEASING.md#licensing-of-release-packages).
+Not legal advice.

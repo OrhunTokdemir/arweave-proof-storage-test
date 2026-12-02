@@ -88,6 +88,15 @@ All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.e
 - `scripts/build-release.mjs`: `bundle` (esbuild → `dist/app`, same `src/cli`, `src/ui` depth so `APP_ROOT`
   resolves; chunks in `src/chunks/`), `package linux-x64|win-x64` (official Node runtime verified against
   SHASUMS256.txt, launchers, marker, tar.gz/.zip, .deb via dpkg-deb). `dist/` is git-ignored.
+- `scripts/licenses.mjs`: release licensing.
+  - `inventory()` lists packages from esbuild's metafile, plus `EXTERNAL_SHIPPED` (rpc-websockets, LGPL, copied
+    unbundled into `app/node_modules` with its deps).
+  - `checkLicenses()` fails the build outside `ALLOWED`; `OVERRIDES` covers packages without a license field.
+  - `writeLicenseFiles()` writes `LICENSE` (GPL-3.0), `COPYING.md`, `LICENSE-MIT`, `THIRD_PARTY_LICENSES.txt` and
+    `third-party.json`.
+  - Packages are GPL-3.0 as a whole (arweave-stream-tx); the repo stays MIT. `build-release.mjs source` writes
+    the corresponding-source archive. Canonical texts are in `licenses/`. Tested by `src/test/release.test.mjs`
+    (`CLI_APP=…`).
 - `.github/workflows/ci.yml`: `npm test` + build + CLI tests on the bundle, Ubuntu and Windows.
   `release.yml`: on tag `v*` (must equal `v` + package.json version): test, build, verify the .deb and the
   tar.gz in `ubuntu:26.04` and `ubuntu:26.10` containers, test the Windows zip with its own node.exe,
@@ -154,6 +163,11 @@ All code is under `src/` (`lib/`, `cli/`, `bench/`, `ui/`); data folders and `.e
   proofs that are already on chain; add a new format version instead and keep reading v1.
 - **Never push commits or tags, and never create releases, without the user's explicit go-ahead each
   time.** A pushed `v*` tag publishes a public pre-release.
+- **Never weaken the license guard** (`ALLOWED`, `OVERRIDES`, `EXTERNAL_SHIPPED` in `scripts/licenses.mjs`)
+  without the user's go-ahead. New dependencies must pass it. Never bundle an LGPL package (ship it
+  separately), and never drop the source archive from releases.
+- Externals in the esbuild config must be truly optional (only `require`d inside try/catch). A static import of an
+  external breaks the packages. The CLI tests copy a bundle out of the repo so this gets caught.
 - Use `node:path` (`join`, `dirname`, `basename`) for file paths, never `'/'` string handling: CI and
   releases run on Windows.
 - **Never delete `out/<proofId>/upload.json`**: it holds the tx ids and Turbo receipts.

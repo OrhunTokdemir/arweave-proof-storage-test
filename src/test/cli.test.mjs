@@ -3,15 +3,22 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, copyFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, copyFileSync, rmSync, statSync, cpSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve, dirname } from 'node:path';
+import { join, resolve, dirname, relative } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-// CLI_APP=dist/app runs the same tests against the release bundle.
-const APP = resolve(REPO, process.env.CLI_APP ?? '.');
+// CLI_APP=<app folder> runs the same tests against a release bundle. A bundle inside the repo is copied to a temp
+// folder first: there Node could otherwise fall back to the repo's node_modules and hide a missing dependency.
+const APP = isolate(process.env.CLI_APP ? resolve(REPO, process.env.CLI_APP) : REPO);
+function isolate(app) {
+  if (app === REPO || relative(REPO, app).startsWith('..')) return app;
+  const copy = join(mkdtempSync(join(tmpdir(), 'arweave-test-app-')), 'app');
+  cpSync(app, copy, { recursive: true });
+  return copy;
+}
 const MAIN = join(APP, 'src', 'cli', 'main.mjs');
 let home, tmp;
 

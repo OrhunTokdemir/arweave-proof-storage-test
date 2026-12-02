@@ -34,7 +34,7 @@ jobs:
         run: npm test
       - name: Bundle (esbuild)
         run: npm run build
-      - name: CLI tests against the bundle
-        run: npm run test:cli
+      - name: CLI + license tests against the bundle (copied out of the repo by the test)
+        run: npm run test:release
         env:
           CLI_APP: dist/app

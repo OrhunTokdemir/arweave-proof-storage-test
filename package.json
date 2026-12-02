@@ -19,7 +19,9 @@
     "test:cli": "node --test src/test/cli.test.mjs",
     "build": "node scripts/build-release.mjs",
     "package:linux": "node scripts/build-release.mjs package linux-x64",
-    "package:win": "node scripts/build-release.mjs package win-x64"
+    "package:win": "node scripts/build-release.mjs package win-x64",
+    "test:release": "node --test src/test/cli.test.mjs src/test/release.test.mjs",
+    "source": "node scripts/build-release.mjs source"
   },
   "dependencies": {
     "@ardrive/turbo-sdk": "^2.2.0",
